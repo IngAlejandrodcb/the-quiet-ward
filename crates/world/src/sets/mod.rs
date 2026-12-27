@@ -1,5 +1,6 @@
 //! The locations.
 #![allow(unused_imports)]
+pub mod arch;
 pub mod clean;
 pub mod corridor;
 pub mod dayroom;
