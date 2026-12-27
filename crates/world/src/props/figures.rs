@@ -3,7 +3,6 @@
 use crate::geom::*;
 use crate::noise::*;
 use crate::*;
-use glam::IVec3;
 
 // ---------------------------------------------------------------------------------------------- solids
 
@@ -231,6 +230,8 @@ struct World<'a> {
     face: Option<Face>,
     /// The body stands this much too high (it then sinks and leaves slack).
     lift: f32,
+    /// Distance kept between layers, in cells.
+    thick: f32,
 }
 #[derive(Clone, Copy)]
 struct Face {
@@ -243,7 +244,7 @@ struct Face {
 }
 impl Default for World<'_> {
     fn default() -> Self {
-        World { body: None, floor: 0.004, g: Vec3A::new(0.0, -9.81, 0.0), mu: 0.45, bend: 4e-5, cling: (0.0, 0.2), face: None, lift: 0.0 }
+        World { body: None, floor: 0.004, g: Vec3A::new(0.0, -9.81, 0.0), mu: 0.45, bend: 4e-5, cling: (0.0, 0.2), face: None, lift: 0.0, thick: 0.95 }
     }
 }
 
@@ -323,27 +324,32 @@ impl Cloth {
     }
     /// Every pair of particles closer than `r` that are not neighbours in the weave.
     fn near(&self, r: f32) -> Vec<(u32, u32)> {
-        const N: usize = 1 << 15;
-        let key = |c: IVec3| hash3(c.x, c.y, c.z, 5) as usize & (N - 1);
-        let cell = |p: Vec3A| (p / r).floor().as_ivec3();
-        let mut start = vec![0u32; N + 1];
-        let ids: Vec<usize> = self.p.iter().map(|&p| key(cell(p))).collect();
+        let (lo, hi) = self.p.iter().fold((Vec3A::MAX, Vec3A::MIN), |(a, b), &p| (a.min(p), b.max(p)));
+        // a sheet that has flown apart must not eat the memory
+        let side = r.max((hi - lo).max_element() / 200.0);
+        let lo = lo - 1.5 * side;
+        let n = ((hi - lo) / side).as_uvec3().to_array().map(|k| k as usize + 3);
+        let cell = |p: Vec3A| {
+            let c = ((p - lo) / side).as_uvec3().to_array().map(|k| k as usize);
+            (c[2] * n[1] + c[1]) * n[0] + c[0]
+        };
+        let mut start = vec![0u32; n[0] * n[1] * n[2] + 1];
+        let ids: Vec<usize> = self.p.iter().map(|&p| cell(p)).collect();
         ids.iter().for_each(|&k| start[k + 1] += 1);
-        (0..N).for_each(|k| start[k + 1] += start[k]);
+        (1..start.len()).for_each(|k| start[k] += start[k - 1]);
         let mut fill = start.clone();
-        let mut sorted = vec![0u32; self.p.len()];
+        let mut sorted = vec![(Vec3A::ZERO, 0u32); self.p.len()];
         for (i, &k) in ids.iter().enumerate() {
-            sorted[fill[k] as usize] = i as u32;
+            sorted[fill[k] as usize] = (self.p[i], i as u32);
             fill[k] += 1;
         }
         let nu = self.nu as i32;
         let mut out = vec![];
         for (i, &p) in self.p.iter().enumerate() {
-            let c = cell(p);
-            for d in 0..27 {
-                let k = key(c + IVec3::new(d % 3 - 1, d / 3 % 3 - 1, d / 9 - 1));
-                for &j in &sorted[start[k] as usize..start[k + 1] as usize] {
-                    if j as usize <= i || self.p[j as usize].distance_squared(p) > r * r {
+            for d in 0..9 {
+                let k = ids[i] + (d / 3) * n[0] * n[1] + (d % 3) * n[0] - n[0] * n[1] - n[0];
+                for &(q, j) in &sorted[start[k - 1] as usize..start[k + 2] as usize] {
+                    if j as usize <= i || q.distance_squared(p) > r * r {
                         continue;
                     }
                     let mut du = (j as i32 % nu - i as i32 % nu).abs();
@@ -356,8 +362,6 @@ impl Cloth {
                 }
             }
         }
-        out.sort_unstable();
-        out.dedup();
         out
     }
     /// Advance `secs` in steps of `dt`. `damp` is the velocity loss per second at the start and the end;
@@ -367,10 +371,11 @@ impl Cloth {
         let h = self.sv;
         let soft = |k: f32| RHO * h * h / (k * dt * dt);
         let (pull, push, shear, bend) = (soft(6000.0), soft(400.0), soft(22.0), RHO * h.powi(4) / (e.bend * dt * dt));
-        let thick = 0.95 * h;
+        let thick = e.thick * h;
         let steps = (secs / dt) as usize;
         let (mut pairs, mut nrm) = (vec![], vec![]);
         let lift = Vec3A::Y * e.lift;
+        let mut clear = vec![false; nu * nv];
         for s in 0..steps {
             let t = s as f32 / steps as f32;
             if s % 8 == 0 {
@@ -387,15 +392,19 @@ impl Cloth {
                 // air resists the flat of the cloth, not its edge
                 let a = v.dot(nrm[k]);
                 v -= nrm[k] * (a * (1.0 - 1.0 / (1.0 + 2.6 * a.abs() * dt)));
-                if e.cling.0 > 0.0 {
-                    if let Some((d, g)) = e.body.and_then(|f| f.get(self.p[k] - lift)) {
+                // particles well clear of the body look for it only now and then
+                let beat = if clear[k] { 4.0 } else { 1.0 };
+                if e.cling.0 > 0.0 && (!clear[k] || (k + s) % 4 == 0) {
+                    let near = e.body.and_then(|f| f.get(self.p[k] - lift));
+                    clear[k] = near.is_none_or(|n| n.0 > 0.05);
+                    if let Some((d, g)) = near {
                         let mut a = e.cling.0 * (1.0 - d / e.cling.1).clamp(0.0, 1.0);
                         if let Some(f) = e.face {
                             let near = (3.0 - 3.0 * self.p[k].distance(f.c) / f.r).clamp(0.0, 1.0);
                             a += f.cling * near;
-                            v += f.wind * (near * dt);
+                            v += f.wind * (near * beat * dt);
                         }
-                        v -= g * (a * dt);
+                        v -= g * (a * beat * dt);
                     }
                 }
                 v = (v * keep).clamp_length_max(5.0);
@@ -424,7 +433,7 @@ impl Cloth {
                     continue;
                 }
                 let (mut p, q) = (self.p[k], self.q[k]);
-                if let Some((d, g)) = e.body.and_then(|f| f.get(p - lift)) {
+                if let Some((d, g)) = e.body.filter(|_| !clear[k]).and_then(|f| f.get(p - lift)) {
                     if d < 0.006 {
                         p = rub(p + g * (0.006 - d), q, g, (0.006 - d) * e.mu);
                     }
@@ -445,7 +454,8 @@ impl Cloth {
         let (nu, nv) = (self.nu, self.nv);
         let (p, w) = (&mut self.p, &self.w);
         // threads cannot stretch: long-range limits carry the weight of the hanging cloth up to its supports
-        for step in [24, 12, 4] {
+        for step in if rev { &[24, 8][..] } else { &[] } {
+            let step = *step;
             for j in 0..nv {
                 let j = if rev { nv - 1 - j } else { j };
                 let r = j * nu;
@@ -467,7 +477,7 @@ impl Cloth {
             let diag = if j + 1 < nv { (0.25 * (su + self.su[j + 1]).powi(2) + self.sv * self.sv).sqrt() } else { 0.0 };
             for i in 0..nu {
                 let i = if rev { nu - 1 - i } else { i };
-                let i1 = (i + 1) % nu;
+                let i1 = if i + 1 == nu { 0 } else { i + 1 };
                 if i < cols {
                     link(p, w, r + i, r + i1, su, pull, push);
                 }
@@ -479,7 +489,7 @@ impl Cloth {
                     }
                 }
                 if i + 2 < nu || self.wrap {
-                    straighten(p, w, r + i, r + i1, r + (i + 2) % nu, bend);
+                    straighten(p, w, r + i, r + i1, r + if i + 2 < nu { i + 2 } else { i + 2 - nu }, bend);
                 }
                 if j + 2 < nv {
                     straighten(p, w, r + i, r + nu + i, r + 2 * nu + i, bend);
@@ -718,6 +728,10 @@ fn tailor(c: &Cloth, f: Finish, relief: Option<Relief>) -> Mesh {
                     h += s * fade * 0.0035 * f.creases * (-(x - at).abs() / 0.012).exp();
                 }
             }
+            // the small rumple of cotton that has been washed too often
+            let q = vec2(us[i], vs[j]) + 0.05 * vec2(vnoise2(vec2(vs[j], us[i]) * 9.0, 0, f.seed), vnoise2(vec2(us[i], vs[j]) * 9.0, 0, f.seed + 1));
+            let patch = smoothstep(0.35, 0.75, vnoise2(q * 2.6, 0, f.seed + 2));
+            h += f.creases * (0.0032 * patch * (ridge2(q * 5.0, 0, 2, f.seed + 4) - 0.4) + 0.0016 * (vnoise2(q * 16.0, 0, f.seed + 5) - 0.5));
             let e = edge(i, j);
             if e < 0.03 {
                 let pucker = 0.0011 * (vnoise2(vec2((us[i] + vs[j]) * 70.0, 0.5), 0, f.seed + 3) - 0.5);
@@ -740,9 +754,9 @@ fn tailor(c: &Cloth, f: Finish, relief: Option<Relief>) -> Mesh {
         for i in 0..nu - 1 {
             let k = (j * nu + i) as u32;
             let s = nu as u32;
-            // split along the shorter diagonal
-            let d = |a: u32, b: u32| p[a as usize].distance_squared(p[b as usize]);
-            if d(k, k + s + 1) < d(k + 1, k + s) {
+            // split along the fold: the diagonal whose ends face the same way
+            let d = |a: u32, b: u32| n[a as usize].dot(n[b as usize]);
+            if d(k, k + s + 1) > d(k + 1, k + s) {
                 m.tri(k, k + s, k + s + 1, f.m);
                 m.tri(k, k + s + 1, k + 1, f.m);
             } else {
@@ -920,7 +934,7 @@ fn bend_joint(a: Vec3, b: Vec3, l: f32, m: f32, hint: Vec3) -> Vec3 {
 
 /// Level of detail to cell size: 0 for close-ups, 1 for the middle distance, 2 for the back row.
 fn cell(lod: u32) -> f32 {
-    [0.018, 0.025, 0.045][lod.min(2) as usize]
+    [0.0145, 0.023, 0.045][lod.min(2) as usize]
 }
 
 /// A sheet let fall over a body.
@@ -944,7 +958,6 @@ struct Drop<'a> {
     fall: f32,
     seed: u32,
 }
-fn env(k: &str, d: f32) -> f32 { std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d) }
 impl Drop<'_> {
     fn run(&self) -> Cloth {
         let (body, high) = (Field::bake(self.body, self.cell), Field::bake(self.before, self.cell * 1.2));
@@ -965,14 +978,14 @@ impl Drop<'_> {
         };
         weigh(&mut c);
         c.run(self.fall, 1.0 / 420.0, &e, (0.4, 2.0), |_, _| ());
-        let face = |cling: f32| self.face.map(|f| Face { c: f.0.into(), r: 0.35, cling, wind: (f.1 * -env("W", 10.0)).into() });
-        e = World { body: Some(&body), bend: 2.5e-4, cling: (self.cling * env("CL", 0.4), 0.2), face: face(env("FA", 25.0)), mu: 0.7, ..World::default() };
+        let face = |cling: f32| self.face.map(|f| Face { c: f.0.into(), r: 0.35, cling, wind: (f.1 * -10.0).into() });
+        e = World { body: Some(&body), bend: 2.5e-4, cling: (self.cling, 0.2), face: face(25.0), mu: 0.7, ..World::default() };
         c.run(0.8, 1.0 / 420.0, &e, (1.0, 3.0), |_, _| ());
         c.iron();
         c = c.refined(2);
         weigh(&mut c);
-        e = World { bend: env("B", 1.2e-4), cling: (env("CF", 4.0), 0.2), face: face(env("FF", 15.0)), ..e };
-        c.run(0.75, 1.0 / 640.0, &e, (2.0, 14.0), |_, _| ());
+        e = World { bend: 1.2e-4, cling: (4.0, 0.2), face: face(15.0), ..e };
+        c.run(0.65, 1.0 / 640.0, &e, (2.0, 14.0), |_, _| ());
         c.iron();
         c
     }
@@ -1019,7 +1032,7 @@ pub fn sheeted_sitting_lod(variant: u32, lod: u32) -> Mesh {
         top: pose.head + Vec3::Y * 0.24,
         yaw: r.range(-0.35, 0.35),
         face: facing(&pose),
-        cling: 25.0,
+        cling: 10.0,
         grain: 0.0205,
         fall: 1.3,
         seed: 300 + variant,
@@ -1069,7 +1082,7 @@ pub fn sheeted_standing(variant: u32) -> Mesh {
         top: pose.head + Vec3::Y * 0.24,
         yaw: r.range(-0.5, 0.5),
         face: facing(&pose),
-        cling: 20.0,
+        cling: 8.0,
         grain: 0.0225,
         fall: 1.6,
         seed: 700 + variant,
