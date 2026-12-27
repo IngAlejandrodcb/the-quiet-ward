@@ -25,7 +25,7 @@ film tv     t=30 snow=0.1 out=out/tv.png      what the CRT would show, seen by t
 film sheet  n=24 out=out/sheet.png            contact sheet; from= to= w= h= spp= cols=
 film mux    dir=out/segments wav=out/film.wav out=out/the-quiet-ward.mp4      wav=none for silent, partial=1
 film cut    list=0-6,14-18.5,... wav=out/cut.wav out=out/teaser.mp4           list=@file also works
-film check  mode=still,walk,pan,whip,lamp,torch,move out=out/check            measures the temporal filter";
+film check  mode=still,walk,pan,whip,lamp,torch,move ref=96 out=out/check     measures the temporal filter";
 
 /// Frames per segment file (2 s).
 const SEG: u32 = 48;
@@ -486,36 +486,16 @@ fn mad(a: &[u8], b: &[u8]) -> (f32, f32) {
     (s / a.len() as f32, d / f32::max(n, 1.0))
 }
 
-// DEV
-fn cached(path: &str, w: usize, h: usize, f: impl FnOnce() -> (Buffers, Vec<Vec3>)) -> (Buffers, Vec<Vec3>) {
-    if let Ok(d) = std::fs::read(path) {
-        let v: Vec<f32> = d.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
-        let n = w * h;
-        let v3 = |k: usize| v[k * n..(k + 3) * n].chunks_exact(3).map(Vec3::from_slice).collect::<Vec<_>>();
-        return (Buffers { w, h, color: v3(0), albedo: v3(3), normal: v3(6), depth: v[9 * n..10 * n].to_vec(), fog: v[10 * n..14 * n].chunks_exact(4).map(Vec4::from_slice).collect() }, v3(14));
-    }
-    let (b, raw) = f();
-    let mut v: Vec<f32> = vec![];
-    for a in [&b.color, &b.albedo, &b.normal] {
-        v.extend(a.iter().flat_map(|c| c.to_array()));
-    }
-    v.extend(&b.depth);
-    v.extend(b.fog.iter().flat_map(|c| c.to_array()));
-    v.extend(raw.iter().flat_map(|c| c.to_array()));
-    std::fs::create_dir_all("out/cache").unwrap();
-    std::fs::write(path, v.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()).unwrap();
-    (b, raw)
-}
-
 /// Measure the temporal filter on the test set: flicker of a still camera, and error against a clean reference
 /// for moves that could smear.
 fn check(a: &Args) -> Res<()> {
     let (w, h, spp, n) = (a.num("w", 640.0)? as usize, a.num("h", 360.0)? as usize, a.num("spp", 6.0)? as u32, a.num("n", 12.0)? as u32);
     let ev = a.num("ev", 4.0)?;
-    let dir = a.get("out").unwrap_or("out/check").to_string(); // DEV
-
+    let clean = a.num("ref", 96.0)? as u32;
+    let dir = a.get("out").unwrap_or("out/check");
+    const DN: &str = "the check needs the denoiser";
     let mut tr = Tracer::new(sets::by_name("test"), Arc::new(shade::Textures::load()));
-    let mut dn = Denoiser::new().ok_or("the check needs the denoiser")?;
+    let mut dn = Denoiser::new().ok_or(DN)?;
     for mode in a.get("mode").unwrap_or("still,walk,pan,whip,lamp,torch,move").split(',') {
         let at = |i: u32| -> Frame {
             let t = i as f32 / film::FPS;
@@ -542,12 +522,8 @@ fn check(a: &Args) -> Res<()> {
             let next = blur.then_some(&next);
             tr.pose(&f);
             let o = Opts { w, h, spp, seed: 1000 + i, ..Default::default() };
-            let (b, raw) = cached(&format!("out/cache/{mode}-{w}-{spp}-{i}.bin"), w, h, || {
-                let mut b = render(&tr, &f, next, &o);
-                let raw = dn.run(&mut b).unwrap();
-                (b, raw)
-            });
-            let mut b = b;
+            let mut b = render(&tr, &f, next, &o);
+            let raw = dn.run(&mut b).ok_or(DN)?;
             let before = post::simple(&post::composite(&b), ev);
             tm.run(&raw, &mut b, View::new(&f, next, o.shutter, 0));
             let after = post::simple(&post::composite(&b), ev);
@@ -568,14 +544,11 @@ fn check(a: &Args) -> Res<()> {
         let f = at(n - 1);
         let next = at(n).cam;
         tr.pose(&f);
-        let (b, _) = cached(&format!("out/cache/{mode}-{w}-ref.bin"), w, h, || {
-            let mut b = render(&tr, &f, blur.then_some(&next), &Opts { w, h, spp: 96, fog: 48, seed: 7, ..Default::default() });
-            let raw = dn.run(&mut b).unwrap();
-            (b, raw)
-        });
+        let mut b = render(&tr, &f, blur.then_some(&next), &Opts { w, h, spp: clean, fog: 48, seed: 7, ..Default::default() });
+        dn.run(&mut b).ok_or(DN)?;
         let truth = post::simple(&post::composite(&b), ev);
         let (x, y) = (mad(&truth, &before), mad(&truth, &after));
-        println!("{mode:6} error against {} spp: {:.3} -> {:.3}; dark areas {:.3} -> {:.3}", a.num("ref", 96.0)?, x.0, y.0, x.1, y.1);
+        println!("{mode:6} error against {clean} spp: {:.3} -> {:.3}; dark areas {:.3} -> {:.3}", x.0, y.0, x.1, y.1);
         let gap = |p: &[u8]| p.iter().zip(&truth).map(|(a, b)| (128 + (*a as i32 - *b as i32) * 6).clamp(0, 255) as u8).collect::<Vec<_>>();
         for (n, p) in [("before", &before), ("after", &after), ("truth", &truth), ("diff-before", &gap(&before)), ("diff-after", &gap(&after))] {
             save(&format!("{dir}/{mode}-{n}.png"), w, h, p)?;
