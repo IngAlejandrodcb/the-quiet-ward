@@ -42,6 +42,15 @@ pub fn needs(set: &Set) -> Vec<T> {
     t
 }
 
+/// The set, or the game's own test room in its place (`WARD_DEMO=1`).
+fn build_set(name: &str) -> Set {
+    #[cfg(not(target_arch = "wasm32"))]
+    if name == "demo" || std::env::var_os("WARD_DEMO").is_some() {
+        return crate::demo::build();
+    }
+    sets::by_name(name)
+}
+
 enum Stage {
     Build,
     Tex(Vec<T>),
@@ -100,7 +109,8 @@ impl Load {
         let t0 = Instant::now();
         match &mut self.stage {
             Stage::Build => {
-                let set = sets::by_name(&self.name);
+                let mut set = build_set(&self.name);
+                crate::story::dress(&mut set, &self.name);
                 let mut need = needs(&set);
                 need.retain(|t| !store.sets.contains_key(&(*t as u16)));
                 self.tex_total = need.len();
