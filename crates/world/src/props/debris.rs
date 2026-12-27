@@ -503,9 +503,9 @@ pub fn plaster_rubble(radius: f32, seed: u32) -> Mesh {
     let high = radius * 0.26;
     mound(&mut o, radius * 0.8, high * 0.8, seed, M::Plaster);
     let top = |p: Vec2| high * (1.0 - (p.length() / radius).powi(2)).max(0.0).powf(1.3);
-    let place = |r: &mut Rng, spread: f32| Vec2::from_angle(r.range(0.0, TAU)) * radius * spread * r.f().powf(0.62);
+    let place = |r: &mut Rng, spread: f32| Vec2::from_angle(r.range(0.0, TAU)) * radius * spread * r.f().powf(0.52);
     let area = radius * radius;
-    for k in 0..(area * 330.0) as usize + 14 {
+    for k in 0..(area * 430.0) as usize + 14 {
         let big = k % 6 == 0;
         let size = if big { r.range(0.09, 0.24) } else { 0.025 + 0.07 * r.f().powi(2) };
         let (poly, thick) = (shard(&mut r, size), r.range(0.011, 0.020));
@@ -591,8 +591,6 @@ pub fn broken_glass(w: f32, d: f32, n: usize, seed: u32) -> Mesh {
     }
     o
 }
-/// Fractured glass edges flash like metal in a torch beam.
-const EDGE: M = M::Chrome;
 /// Flat convex pane lying at y = 0..t: one face for the glass and a bright edge all round.
 fn pane(m: &mut Mesh, poly: &[Vec2], t: f32) {
     let c = poly.iter().copied().sum::<Vec2>() / poly.len().max(1) as f32;
@@ -601,10 +599,12 @@ fn pane(m: &mut Mesh, poly: &[Vec2], t: f32) {
         let b = poly[(i + 1) % poly.len()];
         let v = [c, a, b].map(|p| m.vert(up(p, t), Vec3::Y, p));
         m.tri(v[0], v[1], v[2], M::Glass);
+        // fractured edges scatter pale green; the flat ones flash like metal
+        let edge = if hash(a.x.to_bits() ^ b.y.to_bits()) % 4 == 0 { M::Chrome } else { M::CleanWall };
         let n = up(-(b - a).perp(), 0.0).normalize_or(Vec3::X);
         let e = [(a, 0.0), (b, 0.0), (b, t), (a, t)].map(|(p, y)| m.vert(up(p, y), n, vec2(p.x, y)));
-        m.tri(e[0], e[1], e[2], EDGE);
-        m.tri(e[0], e[2], e[3], EDGE);
+        m.tri(e[0], e[1], e[2], edge);
+        m.tri(e[0], e[2], e[3], edge);
     }
 }
 
@@ -836,11 +836,11 @@ fn page(r: &mut Rng, curl: f32, wear: f32) -> Mesh {
     }
     m
 }
-/// Sheet screwed up and thrown away, 6-8 cm.
+/// Sheet screwed up and thrown away, 7-9 cm.
 fn wad(r: &mut Rng) -> Mesh {
     let mut m = Mesh::new();
     m.sphere(Vec3::ZERO, 1.0, 22, M::Paper);
-    let (s, rad) = (r.u(), r.range(0.028, 0.042));
+    let (s, rad) = (r.u(), r.range(0.046, 0.060));
     let cut: Vec<(Vec3, f32)> = (0..46).map(|_| (vec3(r.gauss(), r.gauss(), r.gauss()).normalize_or(Vec3::Y), r.range(0.62, 1.05))).collect();
     m.v.iter_mut().for_each(|v| {
         // facets: the nearest of many random planes, with a few deep creases
@@ -914,21 +914,26 @@ pub fn paper_sheet(seed: u32) -> Mesh {
 
 // ---------------------------------------------------------------- cloth, leather, belongings
 
+fn flat2(a: f32) -> Vec3 {
+    vec3(a.cos(), 0.0, a.sin())
+}
 /// Brown vulcanised-fibre suitcase board and raw leather.
 const CARD: M = M::Leaf;
 
-/// Cloth bundled up and let fall: positions of an `nx` x `ny` grid of threads `gap` apart, settled on
-/// y = 0. Position-based dynamics with friction and self-collision, so it crumples and piles up like the real thing.
+/// Cloth bundled up and let fall: positions of an `nx` x `ny` grid of threads `gap` apart, settled on y = 0 and over
+/// a few hidden wads of itself. Position-based dynamics with friction and self-collision, so it crumples and
+/// drapes like the real thing.
 fn drop_cloth(r: &mut Rng, nx: usize, ny: usize, gap: f32) -> Vec<Vec3> {
     let id = |i: usize, j: usize| j * nx + i;
-    let (seed, tight) = (r.u(), r.range(0.36, 0.50));
+    let (seed, tight) = (r.u(), r.range(0.46, 0.60));
+    let wads: Vec<(Vec3, f32)> = (0..4).map(|k| (flat2(r.f() * TAU) * (0.035 + 0.045 * k as f32) * r.range(0.6, 1.2), r.range(0.022, 0.050))).map(|(c, q)| (c + Vec3::Y * q * 0.7, q)).collect();
     let mut p: Vec<Vec3> = (0..nx * ny)
         .map(|k| {
             let q = vec2((k % nx) as f32 - nx as f32 * 0.5, (k / nx) as f32 - ny as f32 * 0.5) * gap;
             let warp = vec2(fbm2(q * 4.0 + 9.0, 0, 2, seed), fbm2(q * 4.0 + 40.0, 0, 2, seed ^ 1)) - 0.5;
             // looser towards the hem
             let k = lerp(tight, 0.85, smoothstep(0.18, 0.55, (q + warp * 0.3).length()));
-            let y = 0.06 + 0.34 * (1.0 - k) * (2.6 * fbm2(q * 4.6 + 3.0, 0, 1, seed ^ 2) + 0.6 * fbm2(q * 9.0, 0, 1, seed ^ 3));
+            let y = 0.12 + 0.34 * (1.0 - k) * (2.6 * fbm2(q * 4.6 + 3.0, 0, 1, seed ^ 2) + 0.6 * fbm2(q * 9.0, 0, 1, seed ^ 3));
             vec3(q.x * k + warp.x * 0.16, y, q.y * k + warp.y * 0.16)
         })
         .collect();
@@ -978,8 +983,8 @@ fn drop_cloth(r: &mut Rng, nx: usize, ny: usize, gap: f32) -> Vec<Vec3> {
                         while j != u32::MAX {
                             let d = p[j as usize] - p[i];
                             let l = d.length();
-                            if j as usize > i && l < gap * 0.92 && l > 1e-6 {
-                                let c = d * ((gap * 0.92 / l - 1.0) * 0.4);
+                            if j as usize > i && l < gap * 0.6 && l > 1e-6 {
+                                let c = d * ((gap * 0.6 / l - 1.0) * 0.4);
                                 p[i] -= c;
                                 p[j as usize] += c;
                             }
@@ -989,6 +994,12 @@ fn drop_cloth(r: &mut Rng, nx: usize, ny: usize, gap: f32) -> Vec<Vec3> {
                 }
             }
             for (q, o) in p.iter_mut().zip(&old) {
+                for &(c, w) in &wads {
+                    let d = *q - c;
+                    if d.length_squared() < w * w {
+                        *q = (c + d.normalize_or(Vec3::Y) * w).lerp(*o, 0.25);
+                    }
+                }
                 if q.y < 0.002 {
                     *q = vec3(lerp(q.x, o.x, 0.6), 0.002, lerp(q.z, o.z, 0.6));
                 }
@@ -1002,20 +1013,30 @@ fn drop_cloth(r: &mut Rng, nx: usize, ny: usize, gap: f32) -> Vec<Vec3> {
 pub fn rags(seed: u32) -> Mesh {
     let (mut o, mut r) = (Mesh::new(), Rng::new(seed));
     for k in 0..1 + seed % 2 {
-        let (nx, ny, gap) = if k == 0 { (44, 58, 0.0165) } else { (26, 34, 0.0165) };
+        let (nx, ny, gap) = if k == 0 { (56, 74, 0.0125) } else { (34, 44, 0.0125) };
         let (p, s) = (drop_cloth(&mut r, nx, ny, gap), r.u());
         let mat = if k == 0 { M::Sheet } else { M::ClothDark };
         let a = r.f() * TAU;
         let off = if k == 0 { Vec3::ZERO } else { vec3(a.cos(), 0.0, a.sin()) * 0.42 };
         let mid = p.iter().copied().sum::<Vec3>() / p.len() as f32 * vec3(1.0, 0.0, 1.0);
-        sheet(&mut o, nx - 1, ny - 1, 0.0012, mat, Some(mat), |u, v| {
+        sheet(&mut o, nx - 1, ny - 1, 0.0009, mat, Some(mat), |u, v| {
             // u runs backwards so that the front faces up
             let (i, j) = (nx - 1 - (u * (nx - 1) as f32).round() as usize, (v * (ny - 1) as f32).round() as usize);
             let q = p[j * nx + i];
-            // frayed hem
-            let hem = if i == 0 || j == 0 || i == nx - 1 || j == ny - 1 { vec3(vnoise2(vec2(i as f32, j as f32) * 0.8, 0, s) - 0.5, 0.0, vnoise2(vec2(i as f32, j as f32) * 0.8, 0, s ^ 1) - 0.5) * 0.02 } else { Vec3::ZERO };
+            // torn, not cut
+            let hem = if i == 0 || j == 0 || i == nx - 1 || j == ny - 1 { vec3(vnoise2(vec2(i as f32, j as f32) * 0.3, 0, s) - 0.5, 0.0, vnoise2(vec2(i as f32, j as f32) * 0.3, 0, s ^ 1) - 0.5) * 0.02 } else { Vec3::ZERO };
             (q - mid + hem + off, vec2(i as f32, j as f32) * gap)
         });
+        // loose threads along the tear
+        for _ in 0..26 {
+            let i = r.below(nx);
+            let (a, b) = if r.chance(0.5) { (i, nx + i) } else { ((ny - 1) * nx + i, (ny - 2) * nx + i) };
+            let (q, d) = (p[a] - mid + off, (p[a] - p[b]).normalize_or(Vec3::X));
+            let l = r.range(0.01, 0.05);
+            let side = flat2(r.f() * TAU);
+            let path = [q, q + d * l * 0.5 + side * l * 0.15, q + d * l * 0.8 + side * l * 0.5].map(|p| p.max(vec3(-9.0, 0.002, -9.0)));
+            o.tube(&curve(&path, 3), 0.0004, 3, mat);
+        }
     }
     rest(o)
 }
