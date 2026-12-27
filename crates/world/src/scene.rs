@@ -14,6 +14,8 @@ pub mod vis {
     /// Only exists in reflections.
     pub const MIRROR_ONLY: u8 = REFLECT;
     pub const HIDDEN: u8 = 0;
+    /// Renderer-internal: solid matter of the world that only reflections show.
+    pub const MIRROR_WORLD: u8 = 16;
 }
 
 pub type MeshId = usize;

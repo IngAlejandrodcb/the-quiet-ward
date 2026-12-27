@@ -50,6 +50,8 @@ pub struct Tracer {
     inst: Vec<Inst>,
     tlas: Tlas,
     lights: Vec<Light>,
+    /// Lights named `mirror_*`: they exist only in reflections.
+    mirror_lights: Vec<Light>,
     /// CRT picture, linear, row-major.
     pub screen: Option<(usize, usize, Vec<Vec3>)>,
 }
@@ -78,7 +80,7 @@ impl Tracer {
             }
         }
         let blas = meshes.iter().map(|m| Blas::new(&m.t.iter().map(|t| t.map(|i| m.v[i as usize].p)).collect::<Vec<_>>())).collect();
-        Tracer { set, tx, meshes, blas, slots, inst: vec![], tlas: Tlas::new(&[], &[]), lights: vec![], screen: None }
+        Tracer { set, tx, meshes, blas, slots, inst: vec![], tlas: Tlas::new(&[], &[]), lights: vec![], mirror_lights: vec![], screen: None }
     }
     pub fn triangles(&self) -> usize {
         self.meshes.iter().map(|m| m.t.len()).sum()
@@ -105,10 +107,12 @@ impl Tracer {
                 let name = o.map(|i| self.set.objects[i].name.as_str()).unwrap_or("");
                 let x = if name.is_empty() { *base } else { *moves.get(name).unwrap_or(base) };
                 let v = if name.is_empty() { *vis } else { *shows.get(name).unwrap_or(vis) };
+                let v = if v == vis::MIRROR_ONLY && glow.is_empty() { v | vis::MIRROR_WORLD } else { v };
                 Inst { blas: *mesh, to_local: x.inverse(), to_world: x, vis: v, glow: level(glow), has_light: !glow.is_empty() && self.lights.iter().any(|l| l.name == *glow) }
             })
             .collect();
         self.lights.retain(|l| l.level > 1e-4);
+        (self.mirror_lights, self.lights) = std::mem::take(&mut self.lights).into_iter().partition(|l| l.name.starts_with("mirror_"));
         self.tlas = Tlas::new(&self.inst, &self.blas);
     }
     #[inline]
@@ -116,10 +120,10 @@ impl Tracer {
         self.tlas.hit(&self.inst, &self.blas, r, mask)
     }
     #[inline]
-    fn blocked(&self, o: Vec3, to: Vec3) -> bool {
+    fn blocked(&self, o: Vec3, to: Vec3, mask: u8) -> bool {
         let d = to - o;
         let l = d.length();
-        self.tlas.blocked(&self.inst, &self.blas, &Ray { o, d: d / l, tmin: 1e-4, tmax: l - 2e-3 }, vis::SHADOW)
+        self.tlas.blocked(&self.inst, &self.blas, &Ray { o, d: d / l, tmin: 1e-4, tmax: l - 2e-3 }, mask)
     }
     fn surf(&self, r: &Ray, h: &Hit, spread: f32, detail: bool) -> (Surf, f32, bool) {
         let i = &self.inst[h.inst as usize];
@@ -302,20 +306,23 @@ impl Ctx<'_> {
         e.horizon.lerp(e.zenith, d.y.max(0.0).powf(0.45))
     }
     /// Direct light: the torch every time, plus one other light chosen by its unshadowed effect.
-    fn direct(&self, s: &Surf, v: Vec3, q: &mut Smp) -> Vec3 {
+    /// `mirrored`: seen in a reflection, where the `mirror_*` lights and their figures are real.
+    fn direct(&self, s: &Surf, v: Vec3, mirrored: bool, q: &mut Smp) -> Vec3 {
+        let shadow = if mirrored { vis::SHADOW | vis::MIRROR_WORLD } else { vis::SHADOW };
         let mut out = Vec3::ZERO;
         let o = s.p + s.ng * 1e-3;
         let u = q.two();
         if let Some(d) = torch_at(&self.f.torch, s.p, u) {
             let c = brdf(s, v, d.l) * d.e;
-            if lum(c) > 2e-5 && !self.t.blocked(o, d.to) {
+            if lum(c) > 2e-5 && !self.t.blocked(o, d.to, shadow) {
                 out += c;
             }
         }
         let u = q.two();
         let mut pick = q.next();
         let (mut sum, mut best) = (0.0, None);
-        for l in &self.t.lights {
+        let extra: &[Light] = if mirrored { &self.t.mirror_lights } else { &[] };
+        for l in self.t.lights.iter().chain(extra) {
             if let Some(d) = sample_light(l, s.p, u) {
                 let c = brdf(s, v, d.l) * d.e;
                 let w = lum(c);
@@ -332,7 +339,7 @@ impl Ctx<'_> {
             }
         }
         if let Some((c, w, to)) = best {
-            if !self.t.blocked(o, to) {
+            if !self.t.blocked(o, to, shadow) {
                 out += c * (sum / w);
             }
         }
@@ -362,6 +369,8 @@ impl Ctx<'_> {
         let (mut ga, mut gn, mut gd) = (Vec3::ONE, Vec3::ZERO, 1e4f32);
         let mut guide = true;
         let mut mask = vis::CAMERA;
+        // still looking along an unbroken chain of mirrors / have we been through one
+        let (mut pure, mut mirrored) = (true, false);
         let mut spec = true;
         let mut dist = 0.0;
         let mut b = 0;
@@ -406,6 +415,7 @@ impl Ctx<'_> {
                 if q.next() < f {
                     r = Ray { o: s.p + s.ng * 1e-3, d: r.d - 2.0 * r.d.dot(s.n) * s.n, tmin: 0.0, tmax: 1e5 };
                     mask = vis::REFLECT;
+                    mirrored |= pure;
                     b += 1;
                 } else {
                     th *= s.albedo;
@@ -422,13 +432,14 @@ impl Ctx<'_> {
                 let f = 0.02 + 0.98 * (1.0 - n.dot(v).max(0.0)).powi(5);
                 // glint of the torch on the ripples
                 let glossy = Surf { n, rough: 0.09, albedo: Vec3::ZERO, ..s };
-                l += th * self.direct(&glossy, v, q);
+                l += th * self.direct(&glossy, v, mirrored, q);
                 let pr = f.clamp(0.35, 0.9);
                 if q.next() < pr {
                     let d = r.d - 2.0 * r.d.dot(n) * n;
                     th *= f / pr;
                     r = Ray { o: s.p + s.ng * 1e-3, d: vec3(d.x, d.y.abs().max(1e-3), d.z).normalize(), tmin: 0.0, tmax: 1e5 };
                     mask = vis::REFLECT;
+                    mirrored |= pure;
                     spec = true;
                     b += 1;
                     continue;
@@ -440,7 +451,7 @@ impl Ctx<'_> {
                 gn = s.n;
                 guide = false;
             }
-            let mut d = th * self.direct(&s, v, q);
+            let mut d = th * self.direct(&s, v, mirrored, q);
             if b > 0 {
                 // tame fireflies on indirect light
                 let m = lum(d);
@@ -475,6 +486,8 @@ impl Ctx<'_> {
                 th *= fr * (g / ps);
                 spec = s.rough < 0.3;
                 mask = if spec { vis::REFLECT } else { vis::GI };
+                pure &= spec;
+                mirrored |= pure;
                 r = Ray { o: s.p + s.ng * 1e-3, d, tmin: 0.0, tmax: 1e5 };
             } else {
                 let (x, y) = disk(u.0, u.1);
@@ -485,7 +498,8 @@ impl Ctx<'_> {
                 }
                 th *= s.albedo * (1.0 - s.metal) * (Vec3::ONE - fr) / (1.0 - ps);
                 spec = false;
-                mask = vis::GI;
+                mask = if mirrored { vis::GI | vis::MIRROR_WORLD } else { vis::GI };
+                pure = false;
                 r = Ray { o: s.p + s.ng * 1e-3, d, tmin: 0.0, tmax: 1e5 };
             }
             b += 1;
@@ -540,7 +554,7 @@ impl Ctx<'_> {
                         // keep haze off the lens
                         let fade = smoothstep(0.3, 1.6, t);
                         let c = d.e * (phase(-d.l.dot(r.d) * -1.0) * dens(p) * sig * (-sig * t).exp() * fade / (pdf * n as f32));
-                        if lum(c) > 1e-6 && !self.t.blocked(p, d.to) {
+                        if lum(c) > 1e-6 && !self.t.blocked(p, d.to, vis::SHADOW) {
                             l += c;
                         }
                     }
@@ -553,7 +567,7 @@ impl Ctx<'_> {
                 if let Some(d) = sample_light(&self.t.lights[k], p, q.two()) {
                     let c = d.e * (phase(d.l.dot(r.d)) * dens(p) * sig * (-sig * t).exp() * tmax * self.t.lights.len() as f32 / n as f32);
                     let c = c * (0.4 / lum(c).max(0.4));
-                    if lum(c) > 1e-6 && !self.t.blocked(p, d.to) {
+                    if lum(c) > 1e-6 && !self.t.blocked(p, d.to, vis::SHADOW) {
                         l += c;
                     }
                 }
