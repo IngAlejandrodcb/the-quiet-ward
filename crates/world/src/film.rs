@@ -287,6 +287,7 @@ pub fn at(t: f32) -> Shot {
             let k = if t < 79.8 { 1.0 + 0.012 * breath } else { 1.0 };
             f.moves.push(("cover_body".into(), Affine3A::from_scale(vec3(1.0, k, 1.0))));
             f.shows.push(("ceiling_ward".into(), if t < 77.5 { vis::HIDDEN } else { vis::ALL }));
+            level("moon_above", 1.5 * smoothstep(80.4, 82.6, t) * (1.0 - smoothstep(86.6, 87.4, t)));
             let gone = t > 84.0;
             f.shows.push(("cover_body".into(), if gone { vis::HIDDEN } else { vis::ALL }));
             f.shows.push(("cover_flat".into(), if gone { vis::ALL } else { vis::HIDDEN }));

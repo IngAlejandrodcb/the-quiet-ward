@@ -79,10 +79,10 @@ impl Eye {
     /// Lowest and highest exposure for a set, and the average it aims for.
     fn limits(set: &str) -> (f32, f32, f32) {
         match set {
-            "clean" => (0.3, 2.2, 0.20),
-            "exterior" => (0.8, 4.5, 0.10),
-            "dayroom" | "hydro" | "ward" => (0.8, 4.0, 0.105),
-            _ => (0.6, 4.0, 0.11),
+            "clean" => (0.3, 6.0, 0.62),
+            "exterior" => (0.8, 6.0, 0.13),
+            "dayroom" | "hydro" | "ward" => (0.8, 7.0, 0.17),
+            _ => (0.6, 7.0, 0.18),
         }
     }
     pub fn reset(&mut self) {

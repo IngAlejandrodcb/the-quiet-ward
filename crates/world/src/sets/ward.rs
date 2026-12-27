@@ -157,6 +157,8 @@ pub fn build() -> Set {
     s.actor("ceiling_ward", id, Affine3A::IDENTITY);
 
     s.light("moon", LightKind::Sun { spread: 0.007 }, Vec3::ZERO, vec3(0.70, -0.62, -0.30), vec3(0.62, 0.80, 1.10), 1.0);
+    // the ward above has a moon of its own, under our feet
+    s.light("moon_above", LightKind::Sun { spread: 0.007 }, Vec3::ZERO, vec3(0.80, 0.46, -0.28), vec3(0.70, 0.88, 1.15), 0.0);
     s.mark("spawn", vec3(0.0, 0.0, -0.9), 0.0);
     s.mark("exit", vec3(0.0, 0.0, -25.4), 0.0);
     s

@@ -22,7 +22,7 @@ film render from=0 to=180 w=1280 h=720 spp=8 jobs=<threads> out=out/segments
 film still  t=30 out=out/still.png            one finished 1920x1080 frame
             try things on it: glitch= fade= white= text=... exposure= rain= dust= torch=
 film tv     t=30 snow=0.1 out=out/tv.png      what the CRT would show, seen by the shot's own camera
-film sheet  n=24 out=out/sheet.png            contact sheet; from= to= w= h= spp= cols=
+film sheet  n=24 out=out/sheet.png            contact sheet; from= to= or times=1,2.5,.. w= h= spp= cols=
 film mux    dir=out/segments wav=out/film.wav out=out/the-quiet-ward.mp4      wav=none for silent, partial=1
             joins without loss; crf=20 encodes again for a smaller file
 film cut    list=0-6,14-18.5,... wav=out/cut.wav out=out/teaser.mp4           list=@file also works
@@ -361,7 +361,8 @@ fn tv(a: &Args) -> Res<()> {
 
 fn sheet(a: &Args) -> Res<()> {
     let o = a.opts(384.0, 216.0, 6.0)?;
-    let n = (a.num("n", 24.0)? as usize).max(1);
+    let times: Vec<f32> = a.get("times").map_or(vec![], |s| s.split(',').filter_map(|x| x.parse().ok()).collect());
+    let n = if times.is_empty() { (a.num("n", 24.0)? as usize).max(1) } else { times.len() };
     let cols = (a.num("cols", (n as f32 * 1.3).sqrt().ceil())? as usize).clamp(1, n);
     let (from, to) = (a.num("from", 0.0)?, a.num("to", LENGTH)?);
     let (mut stage, mut lab) = (Stage::new(Opts { ..o }), Lab::new(o.w, o.h));
@@ -369,7 +370,7 @@ fn sheet(a: &Args) -> Res<()> {
     let (sw, sh) = (cols * (o.w + GAP) + GAP, n.div_ceil(cols) * (o.h + GAP) + GAP);
     let mut out = vec![12u8; sw * sh * 3];
     for i in 0..n {
-        let t = from + (to - from) * (i as f32 + 0.5) / n as f32;
+        let t = times.get(i).copied().unwrap_or(from + (to - from) * (i as f32 + 0.5) / n as f32);
         let mut take = stage.shoot(((t * FPS) as u32).min(total() - 1));
         // time in the corner; leaked, but this is a command that ends here
         take.shot.look.text.push((Box::leak(format!("{t:.1}").into_boxed_str()), 0.07, 0.94, 0.8));

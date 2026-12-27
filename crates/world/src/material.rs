@@ -168,9 +168,9 @@ materials! {
     /// Wet roofing slate.
     Slate = Material { tex: T::Concrete, uv: 0.9, tint: vec3(0.20, 0.22, 0.26), rough_mul: 0.55, grime: 0.3, ..BASE };
     // ---- the clean 1962 hospital (final scene)
-    CleanWall = Material { tex: T::Paint, uv: 0.5, tint: vec3(0.72, 0.76, 0.70), bump: 0.4, grime: 0.05, ..BASE };
-    CleanGreen = Material { tex: T::Paint, uv: 0.5, tint: vec3(0.40, 0.54, 0.45), bump: 0.4, grime: 0.04, ..BASE };
-    CleanWood = Material { tex: T::Enamel, uv: 0.5, tint: vec3(0.80, 0.80, 0.75), bump: 0.4, grime: 0.03, ..BASE };
+    CleanWall = Material { tint: vec3(0.80, 0.83, 0.77), rough_mul: 0.7, grime: 0.0, ..BASE };
+    CleanGreen = Material { tint: vec3(0.42, 0.60, 0.50), rough_mul: 0.45, grime: 0.0, ..BASE };
+    CleanWood = Material { tint: vec3(0.84, 0.84, 0.80), rough_mul: 0.4, grime: 0.0, ..BASE };
     CleanFloor = Material { tex: T::Lino, uv: 0.5, tint: vec3(0.55, 0.60, 0.54), rough_mul: 0.45, bump: 0.3, grime: 0.05, ..BASE };
     CleanSheet = Material { tex: T::Cloth, uv: 2.0, tint: vec3(0.86, 0.86, 0.84), kind: Kind::Cloth, grime: 0.0, ..BASE };
 }

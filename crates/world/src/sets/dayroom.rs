@@ -170,7 +170,14 @@ pub fn build() -> Set {
         .map(|k| {
             let (v, near, chair) = (k % 4, k >= 4, [0u32, 1, 2][k % 3]);
             let mut p = cache::mesh(&format!("sitting {v} {near}"), || figures::sheeted_sitting_lod(v as u32, if near { 0 } else { 1 }));
-            p.add(&furniture::dayroom_chair(chair), Affine3A::IDENTITY);
+            // the back of the chair would come through the cloth
+            let mut c = furniture::dayroom_chair(chair);
+            let keep: Vec<bool> = c.t.iter().map(|t| t.iter().all(|&i| c.v[i as usize].p.y < 0.47)).collect();
+            let mut k = keep.iter();
+            c.t.retain(|_| *k.next().unwrap());
+            let mut k = keep.iter();
+            c.m.retain(|_| *k.next().unwrap());
+            p.add(&c, Affine3A::IDENTITY);
             s.mesh(p)
         })
         .collect();

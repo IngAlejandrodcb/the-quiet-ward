@@ -164,7 +164,7 @@ pub struct Torch {
     pub level: f32,
 }
 impl Torch {
-    pub const COLOR: Vec3 = vec3(15.0, 14.2, 12.6);
+    pub const COLOR: Vec3 = vec3(20.0, 18.9, 16.6);
     /// Beam profile: hot core, faint ring, wide spill. `c` = cosine from the axis. Peak is 1.
     #[inline]
     pub fn cookie(c: f32) -> f32 {
@@ -174,8 +174,8 @@ impl Torch {
         let a = (1.0 - c * c).max(0.0).sqrt() / c; // tan of angle
         let core = (-(a / 0.17) * (a / 0.17)).exp();
         let ring = 0.10 * (-((a - 0.33) / 0.05) * ((a - 0.33) / 0.05)).exp();
-        let spill = 0.13 * (1.0 - crate::noise::smoothstep(0.42, 0.95, a));
-        (core * 0.87 + ring + spill).min(1.0)
+        let spill = 0.19 * (1.0 - crate::noise::smoothstep(0.42, 0.95, a));
+        (core * 0.81 + ring + spill).min(1.0)
     }
 }
 
