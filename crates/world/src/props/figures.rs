@@ -1107,3 +1107,39 @@ mod tests {
         }
     }
 }
+// ---- stand-ins until the figure stream delivers the real ones ----
+fn stand_in(lo: Vec3, hi: Vec3, m: M) -> Mesh {
+    let mut o = Mesh::new();
+    o.bevel_box(lo, hi, 0.12, m);
+    o
+}
+/// Body on its back under a sheet; bed origin, head at -Z, mattress top 0.58.
+pub fn sheeted_lying() -> Mesh {
+    stand_in(vec3(-0.3, 0.58, -0.85), vec3(0.3, 0.85, 0.85), M::Sheet)
+}
+/// The same bed, sheet flat and empty.
+pub fn sheet_flat() -> Mesh {
+    stand_in(vec3(-0.45, 0.58, -0.95), vec3(0.45, 0.62, 0.95), M::Sheet)
+}
+/// Like `sheeted_lying`, for beds fixed to a ceiling (cloth sags away from the body once flipped).
+pub fn sheeted_hanging() -> Mesh {
+    sheeted_lying()
+}
+/// The presence, 2.35 m, front +Z.
+pub fn tall_figure(_variant: u32) -> Mesh {
+    stand_in(vec3(-0.25, 0.0, -0.18), vec3(0.25, 2.35, 0.18), M::ClothDark)
+}
+/// The player, facing -Z.
+pub fn explorer() -> Mesh {
+    stand_in(vec3(-0.25, 0.0, -0.18), vec3(0.25, 1.78, 0.18), M::ClothDark)
+}
+/// Sheet hung from its top edge, hem near y = 0, in the plane z = 0.
+pub fn hanging_sheet(w: f32, h: f32, _seed: u32) -> Mesh {
+    stand_in(vec3(-w * 0.5, 0.05, -0.02), vec3(w * 0.5, h, 0.02), M::Sheet)
+}
+/// Sheet over a camera at the origin looking up; k = 0..1 drawn.
+pub fn sheet_over_lens(k: f32) -> Mesh {
+    let mut o = Mesh::new();
+    o.quad(vec3(-0.8, 0.25, -1.4 + 2.8 * k), vec3(1.6, 0.0, 0.0), vec3(0.0, 0.0, -2.4), 0.05, M::CleanSheet);
+    o
+}
