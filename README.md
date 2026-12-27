@@ -4,7 +4,9 @@ A three-minute first-person horror film and a playable game, both made by one Ru
 Someone with a torch goes into Greyhollow Psychiatric Hospital, closed since 1974. Somebody left a lamp on.
 
 Everything is made by code: rooms, furniture, figures, textures, sounds and music. There are no downloaded models,
-photographs or samples. The only outside art is the Libertinus Serif typeface (`crates/game/assets/OFL.txt`).
+photographs or samples. The only outside art is
+the typefaces on the signs, papers, titles and menus: they are free fonts under the SIL Open Font License, and each
+licence lies beside its font in `assets/fonts` and `crates/game/assets`.
 
 | Crate | What it does |
 | --- | --- |
