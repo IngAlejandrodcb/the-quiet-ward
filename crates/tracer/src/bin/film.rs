@@ -455,7 +455,7 @@ fn mux(a: &Args) -> Res<()> {
     let secs = (n * SEG).min(total()) as f32 / FPS;
     match a.get("crf") {
         // grain is dear: a second pass over the joined film makes a file that is easier to send
-        Some(crf) => c.args(["-c:v", "libx264", "-profile:v", "high", "-preset", a.get("preset").unwrap_or("slow"), "-crf", crf, "-pix_fmt", "yuv420p", "-aq-mode", "3"]).args(BT709),
+        Some(crf) => c.args(["-c:v", "libx264", "-profile:v", "high", "-preset", a.get("preset").unwrap_or("slow"), "-crf", crf, "-maxrate", "20M", "-bufsize", "30M", "-pix_fmt", "yuv420p", "-aq-mode", "3"]).args(BT709),
         None => c.args(["-c:v", "copy"]),
     };
     c.args(["-t", &secs.to_string(), "-movflags", "+faststart"]);
@@ -495,7 +495,7 @@ fn cut(a: &Args) -> Res<()> {
         c.args(["-map", &format!("{}:a", parts.len())]).args(AAC);
     }
     let n: u32 = parts.iter().map(|(x, y)| y - x).sum();
-    c.args(["-c:v", "libx264", "-profile:v", "high", "-preset", a.get("preset").unwrap_or("slow"), "-crf", a.get("crf").unwrap_or("16"), "-pix_fmt", "yuv420p", "-aq-mode", "3"]).args(BT709);
+    c.args(["-c:v", "libx264", "-profile:v", "high", "-preset", a.get("preset").unwrap_or("slow"), "-crf", a.get("crf").unwrap_or("16"), "-maxrate", "20M", "-bufsize", "30M", "-pix_fmt", "yuv420p", "-aq-mode", "3"]).args(BT709);
     c.args(["-t", &(n as f32 / FPS).to_string(), "-movflags", "+faststart"]);
     ffmpeg(&mut c, Path::new(a.get("out").unwrap_or("out/teaser.mp4")))
 }
