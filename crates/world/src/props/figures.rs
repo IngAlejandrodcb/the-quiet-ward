@@ -918,7 +918,9 @@ impl Sitting {
         let mut s = p.solid();
         let id = Quat::IDENTITY;
         s.slab(vec3(0.0, 0.43, -0.03), id, vec3(0.205, 0.02, 0.205), 0.012, 0.0);
-        s.slab(vec3(0.0, 0.70, -0.245), Quat::from_rotation_x(-0.12), vec3(0.195, 0.15, 0.011), 0.01, 0.0);
+        // no gap between the sitter and the back of the chair, or the cloth would tuck itself into it
+        let b = self.pose();
+        s.slab(b.pelvis.lerp(b.chest, 0.42) + b.qc * vec3(0.0, 0.0, -0.105), b.qc, vec3(0.165, 0.20, 0.055), 0.05, 0.07);
         for (x, z) in [(-1.0, 0.16), (1.0, 0.16), (-1.0, -0.23), (1.0, -0.23)] {
             s.limb(vec3(x * 0.185, 0.43, z), vec3(x * 0.195, 0.0, z * 1.06), 0.014, 0.014, 0.0);
         }
