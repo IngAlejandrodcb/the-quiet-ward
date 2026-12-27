@@ -2,7 +2,40 @@
 //! merged dressing, an object table and a world-space triangle soup.
 use crate::bvh::Bvh;
 use bytemuck::{Pod, Zeroable};
-use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
+
+/// Multiply and rotate: the keys here are small integers and nobody attacks us.
+#[derive(Default)]
+pub struct Quick(u64);
+impl Hasher for Quick {
+    fn finish(&self) -> u64 {
+        // the table looks at the top bits
+        self.0 ^ self.0 >> 29
+    }
+    fn write(&mut self, b: &[u8]) {
+        b.iter().for_each(|x| self.write_u64(*x as u64));
+    }
+    fn write_u8(&mut self, x: u8) {
+        self.write_u64(x as u64);
+    }
+    fn write_u16(&mut self, x: u16) {
+        self.write_u64(x as u64);
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.write_u64(x as u64);
+    }
+    fn write_i32(&mut self, x: i32) {
+        self.write_u64(x as u32 as u64);
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.write_u64(x as u64);
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = (self.0.rotate_left(23) ^ x).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+type HashMap<K, V> = std::collections::HashMap<K, V, BuildHasherDefault<Quick>>;
+type HashSet<K> = std::collections::HashSet<K, BuildHasherDefault<Quick>>;
 use world::*;
 
 #[repr(C)]
@@ -78,8 +111,8 @@ fn oct(n: Vec3) -> [i16; 2] {
 /// where a cell is about a pixel wide.
 fn cluster(m: &Mesh, cell: f32) -> Mesh {
     let mut o = Mesh::new();
-    let mut map: HashMap<(i32, i32, i32, u16), u32> = HashMap::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut map: HashMap<(i32, i32, i32, u16), u32> = HashMap::default();
+    let mut seen = HashSet::default();
     for (t, mt) in m.t.iter().zip(&m.m) {
         let r = t.map(|i| {
             let v = m.v[i as usize];
@@ -106,7 +139,7 @@ struct Packer {
 impl Packer {
     fn push(&mut self, m: &Mesh, pick: impl Fn(M) -> bool, cell: f32) -> Lod {
         let first = self.index.len() as u32;
-        let mut map: HashMap<(u32, M), u32> = HashMap::with_capacity(m.v.len());
+        let mut map: HashMap<(u32, M), u32> = HashMap::with_capacity_and_hasher(m.v.len(), Default::default());
         for (t, mt) in m.t.iter().zip(&m.m) {
             if pick(*mt) {
                 for i in t {
@@ -139,8 +172,8 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
     };
     // merge small static one-offs by place
     let mut sources: Vec<std::borrow::Cow<Mesh>> = vec![];
-    let mut mesh_id: HashMap<usize, usize> = HashMap::new();
-    let mut clumps: HashMap<(i32, i32, i32, u8, usize), Mesh> = HashMap::new();
+    let mut mesh_id: HashMap<usize, usize> = HashMap::default();
+    let mut clumps: HashMap<(i32, i32, i32, u8, usize), Mesh> = HashMap::default();
     let (mut fixed, mut moving) = (vec![], vec![]);
     for o in &set.objects {
         let m = &set.meshes[o.mesh];
@@ -211,7 +244,7 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
     // world-space triangles for baking, bounce rays and collision
     let mut soup = crate::bvh::Soup::default();
     let mut water: Vec<Pool> = vec![];
-    let mut floors: HashMap<i32, f32> = HashMap::new();
+    let mut floors: HashMap<i32, f32> = HashMap::default();
     for it in &items {
         let src = coarse[it.mesh].as_ref().unwrap_or(&sources[it.mesh]);
         for (t, m) in src.t.iter().zip(&src.m) {

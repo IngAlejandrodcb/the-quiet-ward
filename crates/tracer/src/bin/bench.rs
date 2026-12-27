@@ -228,7 +228,6 @@ fn rays(set: &Set, f: &Frame) {
         let (mut hits, mut n, mut ns) = (vec![], 0, 0.0);
         for part in rays.chunks(1024) {
             let mut best = f64::MAX;
-            let mut out = vec![Hit { t: 0.0, u: 0.0, v: 0.0, prim: 0, inst: u32::MAX }; part.len()];
             for k in 0..25 {
                 let c = std::time::Instant::now();
                 if batch {

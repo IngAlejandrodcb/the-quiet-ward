@@ -1,6 +1,7 @@
 //! THE QUIET WARD, playable. Desktop: `game [quality=High] [start=<location>] [size=1280x720]`,
 //! `game shot …` for one frame off screen, `game bot …` for a scripted run through everything.
-#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+#![cfg_attr(any(target_arch = "wasm32", not(feature = "pack")), allow(dead_code))]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod app;
 mod bake;
 mod bvh;
@@ -36,6 +37,7 @@ fn main() {
     match a.first().map(|s| s.as_str()) {
         Some("shot") => tools::shot(&a[1..]),
         Some("bot") => tools::bot(&a[1..]),
+        #[cfg(feature = "pack")]
         Some("pack") => {
             let g = tools::Args(&a[1..]);
             pack::make::all(std::path::Path::new(g.get("out").unwrap_or("out/data")), g.num("err", 0.0015), g.num("jpeg", 90.0) as u8, g.get("only"));

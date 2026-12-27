@@ -4,6 +4,11 @@ version.workspace = true
 rust-version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["pack"]
+# `game pack`, which writes the data files; players do not need it
+pack = ["dep:meshopt"]
+
 [dependencies]
 world = { path = "../world" }
 audio = { path = "../audio" }
@@ -19,7 +24,7 @@ winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "dx12", "metal", "gles"] }
 pollster = "1.0"
 cpal = "0.18"
-meshopt = "0.7"
+meshopt = { version = "0.7", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "webgpu"] }

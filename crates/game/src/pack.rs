@@ -284,7 +284,7 @@ pub fn read_tex(color: &[u8], rest: &[u8]) -> Result<TexSet, String> {
 }
 
 /// Everything needed to write the files; not part of the web build.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(feature = "pack", not(target_arch = "wasm32")))]
 pub mod make {
     use super::*;
     use crate::sound;
