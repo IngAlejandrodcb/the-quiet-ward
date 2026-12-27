@@ -226,19 +226,22 @@ fn buckle(w: f32) -> Mesh {
 /// Position-based cloth, run once at build time. UVs are the flat pattern in metres and give rest lengths.
 struct Cloth {
     p: Vec<Vec3>,
-    v: Vec<Vec3>,
+    v: Vec<Vec3A>,
     /// Inverse mass: 0 pins a point.
     w: Vec<f32>,
     uv: Vec<Vec2>,
     t: Vec<[u32; 3]>,
-    links: Vec<(u32, u32, f32, f32)>,
+    /// Stretch links (a, b, rest length squared) and the softer ones across each edge that resist folding.
+    links: Vec<(u32, u32, f32)>,
+    bends: Vec<(u32, u32, f32)>,
+    bend: f32,
     /// Solver sweeps per step: 3 for loose linen, more for stretched canvas.
     sweeps: u32,
 }
 impl Cloth {
     /// Sheet of `size` metres in `n` cells; `lay` maps the flat pattern (origin at the centre) to a start pose.
     fn sheet(size: Vec2, n: (u32, u32), lay: impl Fn(Vec2) -> Vec3) -> Cloth {
-        let mut c = Cloth { p: vec![], v: vec![], w: vec![], uv: vec![], t: vec![], links: vec![], sweeps: 3 };
+        let mut c = Cloth { p: vec![], v: vec![], w: vec![], uv: vec![], t: vec![], links: vec![], bends: vec![], bend: 0.05, sweeps: 3 };
         for j in 0..=n.1 {
             for i in 0..=n.0 {
                 let q = (vec2(i as f32 / n.0 as f32, j as f32 / n.1 as f32) - 0.5) * size;
@@ -283,14 +286,15 @@ impl Cloth {
                 let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
                 let e = (a.min(b), a.max(b));
                 if let Some(&d) = far.get(&e) {
-                    self.links.push((c, d, self.uv[c as usize].distance(self.uv[d as usize]).max(1e-3), bend));
+                    self.bends.push((c, d, self.uv[c as usize].distance_squared(self.uv[d as usize]).max(1e-6)));
                 } else {
                     far.insert(e, c);
-                    self.links.push((a, b, self.uv[a as usize].distance(self.uv[b as usize]), 1.0));
+                    self.links.push((a, b, self.uv[a as usize].distance_squared(self.uv[b as usize])));
                 }
             }
         }
-        self.v = vec![Vec3::ZERO; self.p.len()];
+        self.bend = bend;
+        self.v = vec![Vec3A::ZERO; self.p.len()];
         self.w.resize(self.p.len(), 1.0);
         self
     }
@@ -302,13 +306,25 @@ impl Cloth {
     /// point out of whatever the cloth lies on.
     fn run(&mut self, steps: u32, g: f32, puff: f32, gap: f32, hit: impl Fn(Vec3) -> Vec3) {
         const DT: f32 = 1.0 / 240.0;
+        // Pull a link to its rest length; the ratio is a square-root-free approximation, exact at rest.
+        #[inline(always)]
+        fn tie(p: &mut [Vec3A], w: &[f32], &(a, b, r2): &(u32, u32, f32), stiff: f32) {
+            let (a, b) = (a as usize, b as usize);
+            let (wa, wb) = (w[a], w[b]);
+            let d = p[b] - p[a];
+            let c = d * ((0.5 - r2 / (d.length_squared() + r2)) * (3.0 - wa - wb) * stiff);
+            p[a] += c * wa;
+            p[b] -= c * wb;
+        }
         let n = self.p.len();
-        let mut q = self.p.clone();
+        let mut p: Vec<Vec3A> = self.p.iter().map(|p| Vec3A::from(*p)).collect();
+        let (mut q, w) = (p.clone(), self.w.clone());
+        let mut near = vec![];
         for s in 0..steps {
             if puff > 0.0 {
-                let mut f = vec![Vec3::ZERO; n];
+                let mut f = vec![Vec3A::ZERO; n];
                 for t in &self.t {
-                    let [a, b, c] = t.map(|i| self.p[i as usize]);
+                    let [a, b, c] = t.map(|i| p[i as usize]);
                     let k = (b - a).cross(c - a).normalize_or_zero();
                     t.iter().for_each(|&i| f[i as usize] += k);
                 }
@@ -317,50 +333,58 @@ impl Cloth {
                 }
             }
             for i in 0..n {
-                q[i] = self.p[i];
-                if self.w[i] > 0.0 {
-                    self.v[i] = ((self.v[i] - Vec3::Y * (g * DT)) * 0.99).clamp_length_max(2.5);
-                    self.p[i] += self.v[i] * DT;
+                q[i] = p[i];
+                if w[i] > 0.0 {
+                    self.v[i] = ((self.v[i] - Vec3A::Y * (g * DT)) * 0.99).clamp_length_max(2.5);
+                    p[i] += self.v[i] * DT;
                 }
             }
+            self.bends.iter().for_each(|l| tie(&mut p, &w, l, self.bend * 3.0));
             for it in 0..self.sweeps {
-                let k = self.links.len();
-                for i in 0..k {
-                    let (a, b, rest, stiff) = self.links[if (s + it) % 2 == 0 { i } else { k - 1 - i }];
-                    let (a, b) = (a as usize, b as usize);
-                    let (wa, wb) = (self.w[a], self.w[b]);
-                    let d = self.p[b] - self.p[a];
-                    let l = d.length();
-                    if wa + wb > 0.0 && l > 1e-6 {
-                        let c = d * ((l - rest) / (l * (wa + wb)) * stiff);
-                        self.p[a] += c * wa;
-                        self.p[b] -= c * wb;
-                    }
+                if (s + it) % 2 == 0 {
+                    self.links.iter().for_each(|l| tie(&mut p, &w, l, 1.0));
+                } else {
+                    self.links.iter().rev().for_each(|l| tie(&mut p, &w, l, 1.0));
                 }
             }
             if gap > 0.0 && s % 2 == 0 {
-                self.part(gap);
+                if s % 16 == 0 {
+                    near = self.near(&p, gap);
+                }
+                for &(i, j) in &near {
+                    let (i, j) = (i as usize, j as usize);
+                    let d = p[j] - p[i];
+                    let l2 = d.length_squared();
+                    if l2 < gap * gap && l2 > 1e-12 && w[i] + w[j] > 0.0 {
+                        let l = l2.sqrt();
+                        let c = d * ((l - gap) / (l * (w[i] + w[j])) * 0.8);
+                        p[i] += c * w[i];
+                        p[j] -= c * w[j];
+                    }
+                }
             }
             for i in 0..n {
-                if self.w[i] > 0.0 {
-                    let h = hit(self.p[i]);
-                    if h != self.p[i] {
-                        self.p[i] = h;
+                if w[i] > 0.0 {
+                    let h = Vec3A::from(hit(p[i].into()));
+                    if h != p[i] {
+                        p[i] = h;
                         q[i] = q[i].lerp(h, 0.55); // friction
                     }
-                    self.v[i] = (self.p[i] - q[i]) / DT;
+                    self.v[i] = (p[i] - q[i]) / DT;
                 }
             }
         }
+        self.p.iter_mut().zip(&p).for_each(|(a, b)| *a = (*b).into());
     }
-    /// Push apart points of different layers that come closer than `gap`.
-    fn part(&mut self, gap: f32) {
-        let n = self.p.len();
+    /// Pairs of points of different layers that could come closer than `gap` within the next few steps.
+    fn near(&self, p: &[Vec3A], gap: f32) -> Vec<(u32, u32)> {
+        let n = p.len();
         let size = (n * 2).next_power_of_two();
-        let cell = |p: Vec3| (p / gap).floor().as_ivec3();
+        let reach = gap * 1.8;
+        let cell = |p: Vec3A| (p / reach).floor().as_ivec3();
         let slot = |c: glam::IVec3| hash3(c.x, c.y, c.z, 1) as usize & (size - 1);
         let mut start = vec![0u32; size + 1];
-        self.p.iter().for_each(|p| start[slot(cell(*p))] += 1);
+        p.iter().for_each(|p| start[slot(cell(*p))] += 1);
         let mut sum = 0;
         start.iter_mut().for_each(|s| {
             sum += *s;
@@ -368,27 +392,24 @@ impl Cloth {
         });
         let mut ids = vec![0u32; n];
         for i in 0..n {
-            let s = slot(cell(self.p[i]));
+            let s = slot(cell(p[i]));
             start[s] -= 1;
             ids[start[s] as usize] = i as u32;
         }
+        let mut pairs = vec![];
         for i in 0..n {
-            let c = cell(self.p[i]);
+            let c = cell(p[i]);
             for k in 0..27 {
                 let s = slot(c + glam::ivec3(k % 3 - 1, k / 3 % 3 - 1, k / 9 - 1));
                 for &j in &ids[start[s] as usize..start[s + 1] as usize] {
-                    let j = j as usize;
-                    let d = self.p[j] - self.p[i];
-                    let l = d.length();
-                    let w = self.w[i] + self.w[j];
-                    if j > i && l < gap && l > 1e-6 && w > 0.0 && self.uv[i].distance(self.uv[j]) > gap * 1.8 {
-                        let c = d * ((l - gap) / (l * w) * 0.8);
-                        self.p[i] += c * self.w[i];
-                        self.p[j] -= c * self.w[j];
+                    let b = j as usize;
+                    if b > i && p[b].distance_squared(p[i]) < reach * reach && self.uv[i].distance_squared(self.uv[b]) > (gap * 1.8).powi(2) {
+                        pairs.push((i as u32, j));
                     }
                 }
             }
         }
+        pairs
     }
     /// Thin solid: both faces plus the cut edge, `thick` metres.
     fn mesh(&self, thick: f32, mat: M) -> Mesh {
@@ -489,12 +510,13 @@ fn spoked_wheel(r: f32, seed: u32) -> Mesh {
 /// Swivel castor: the stem's axis is the Y axis with its top at `h`, the tyre (radius `r`) touches y = 0 and trails to -Z.
 fn castor(r: f32, h: f32, tread: M) -> Mesh {
     let mut m = Mesh::new();
+    let n = if r < 0.05 { 14 } else { 24 };
     let (t, trail) = (r * 0.32, r * 0.55);
     let c = vec3(0.0, r, -trail);
     let mut w = Mesh::new();
-    w.lathe(&[(r * 0.72, -t * 0.8), (r * 0.9, -t), (r * 0.985, -t * 0.6), (r, 0.0), (r * 0.985, t * 0.6), (r * 0.9, t), (r * 0.72, t * 0.8)], 24, tread);
-    w.lathe(&[(0.0, -t * 1.1), (r * 0.24, -t * 1.1), (r * 0.26, -t * 0.4), (r * 0.62, -t * 0.35), (r * 0.74, -t * 0.82)], 18, M::Steel);
-    w.lathe(&[(r * 0.74, t * 0.82), (r * 0.62, t * 0.35), (r * 0.26, t * 0.4), (r * 0.24, t * 1.1), (0.0, t * 1.1)], 18, M::Steel);
+    w.lathe(&[(r * 0.72, -t * 0.8), (r * 0.9, -t), (r * 0.985, -t * 0.6), (r, 0.0), (r * 0.985, t * 0.6), (r * 0.9, t), (r * 0.72, t * 0.8)], n, tread);
+    w.lathe(&[(0.0, -t * 1.1), (r * 0.24, -t * 1.1), (r * 0.26, -t * 0.4), (r * 0.62, -t * 0.35), (r * 0.74, -t * 0.82)], n, M::Steel);
+    w.lathe(&[(r * 0.74, t * 0.82), (r * 0.62, t * 0.35), (r * 0.26, t * 0.4), (r * 0.24, t * 1.1), (0.0, t * 1.1)], n, M::Steel);
     m.add(&w, Affine3A::from_rotation_translation(Quat::from_rotation_z(-FRAC_PI_2), c));
     let top = r * 2.0 + 0.012;
     for s in [-1.0, 1.0] {
@@ -502,7 +524,7 @@ fn castor(r: f32, h: f32, tread: M) -> Mesh {
         band(&mut m, &curve(&[vec3(x * 0.4, top, 0.0), vec3(x, top - 0.006, -0.004), vec3(x, r * 1.35, -trail * 0.6), vec3(x, r * 0.82, -trail * 1.05)], 4), Vec3::Z, r * 0.42, 0.003, M::Steel);
         bolt(&mut m, vec3(x + s * 0.0015, r, -trail), vec3(s, 0.0, 0.0), r * 0.17, M::Steel);
     }
-    m.lathe(&[(0.0, top - 0.004), (r * 0.34, top - 0.002), (r * 0.36, top + 0.006), (r * 0.22, top + 0.01), (0.0085, top + 0.013), (0.0085, h), (0.0, h)], 16, M::Steel);
+    m.lathe(&[(0.0, top - 0.004), (r * 0.34, top - 0.002), (r * 0.36, top + 0.006), (r * 0.22, top + 0.01), (0.0085, top + 0.013), (0.0085, h), (0.0, h)], n.min(16), M::Steel);
     m
 }
 /// D-shaped pull along X, `w` between the feet, standing off a face at z = 0.
@@ -663,10 +685,10 @@ pub fn ward_bed(variant: u32) -> Mesh {
             }
             m.tube(&p, 0.0056, 8, iron);
             for y in [0.374, y1 - 0.018] {
-                m.sphere(vec3(x, y, z), 0.0098, 10, iron);
+                m.sphere(vec3(x, y, z), 0.0098, 8, iron);
             }
             if head && k != 1 {
-                m.sphere(vec3(x, 0.665, z), 0.0125, 10, iron);
+                m.sphere(vec3(x, 0.665, z), 0.0125, 8, iron);
             }
         }
         for s in [-1.0, 1.0] {
@@ -675,33 +697,21 @@ pub fn ward_bed(variant: u32) -> Mesh {
             bolt(&mut m, vec3(s * (bx - 0.006), 0.43, z - out * 0.038), Vec3::Z * -out, 0.007, M::Rust);
         }
     }
-    // chart holder on the foot end
-    if k != 2 {
-        let t = Affine3A::from_rotation_translation(Quat::from_rotation_z(if k == 3 { 0.21 } else { 0.015 }), vec3(0.10, 0.56, bz + 0.017));
-        let mut c = Mesh::new();
-        c.bevel_box(vec3(-0.115, -0.16, 0.0), vec3(0.115, 0.16, 0.0022), 0.001, M::MetalPaint);
-        c.bevel_box(vec3(-0.045, 0.125, 0.002), vec3(0.045, 0.15, 0.009), 0.002, M::Steel);
-        c.add(&leaf(0.205, 0.285, 0.006, 40 + variant), posed(vec3(0.0, -0.012, 0.0035), vec3(90.0, 0.0, 0.0)));
-        for s in [-1.0, 1.0] {
-            pipe(&mut c, &[vec3(s * 0.07, 0.15, 0.001), vec3(s * 0.07, 0.26, 0.0), vec3(s * 0.07, 0.262, -0.036), vec3(s * 0.07, 0.235, -0.038)], 0.002, 0.012, M::Steel);
-        }
-        m.add(&c, t);
-    }
     // angle-iron side rails and end irons
     for s in [-1.0, 1.0] {
         let x = s * 0.434;
-        m.bevel_box(vec3(x - 0.0025, 0.395, -bz + 0.02), vec3(x + 0.0025, 0.437, bz - 0.02), 0.002, iron);
-        m.bevel_box(vec3(x.min(x - s * 0.036), 0.395, -bz + 0.02), vec3(x.max(x - s * 0.036), 0.400, bz - 0.02), 0.002, iron);
+        m.add(&eased_box(vec3(x - 0.0025, 0.395, -bz + 0.02), vec3(x + 0.0025, 0.437, bz - 0.02), 0.002, iron), Affine3A::IDENTITY);
+        m.add(&eased_box(vec3(x.min(x - s * 0.036), 0.395, -bz + 0.02), vec3(x.max(x - s * 0.036), 0.400, bz - 0.02), 0.002, iron), Affine3A::IDENTITY);
         for i in 0..5 {
             bolt(&mut m, vec3(x + s * 0.0025, 0.417, -0.8 + i as f32 * 0.4), Vec3::X * s, 0.0055, M::Rust);
         }
     }
     for z in [-0.925f32, 0.925] {
-        m.bevel_box(vec3(-0.432, 0.400, z - 0.0025), vec3(0.432, 0.44, z + 0.0025), 0.002, iron);
-        m.bevel_box(vec3(-0.432, 0.400, z.min(z + z.signum() * 0.03)), vec3(0.432, 0.404, z.max(z + z.signum() * 0.03)), 0.0015, iron);
+        m.add(&eased_box(vec3(-0.432, 0.400, z - 0.0025), vec3(0.432, 0.44, z + 0.0025), 0.002, iron), Affine3A::IDENTITY);
+        m.add(&eased_box(vec3(-0.432, 0.400, z.min(z + z.signum() * 0.03)), vec3(0.432, 0.404, z.max(z + z.signum() * 0.03)), 0.0015, iron), Affine3A::IDENTITY);
     }
     for z in [-0.31, 0.31] {
-        m.bevel_box(vec3(-0.43, 0.386, z - 0.016), vec3(0.43, 0.391, z + 0.016), 0.002, M::Rust);
+        m.add(&eased_box(vec3(-0.43, 0.386, z - 0.016), vec3(0.43, 0.391, z + 0.016), 0.002, M::Rust), Affine3A::IDENTITY);
     }
     // link mesh: neighbouring zigzag wires hook each other, sprung at both ends
     let sag = |x: f32, z: f32| 0.442 - (0.030 + if k == 3 { 0.05 } else { 0.0 }) * (1.0 - (x / 0.44).powi(2)).max(0.0) * (1.0 - (z / 0.93).powi(4)).max(0.0);
@@ -720,7 +730,7 @@ pub fn ward_bed(variant: u32) -> Mesh {
                 if run.len() > 1 {
                     let e = run[run.len() - 1];
                     run.push(e + vec3(g.range(-0.02, 0.02), g.range(-0.08, -0.03), 0.03));
-                    m.tube(&run, 0.0014, 4, M::Steel);
+                    m.tube(&run, 0.0014, 3, M::Steel);
                 }
                 run.clear();
             } else {
@@ -728,7 +738,7 @@ pub fn ward_bed(variant: u32) -> Mesh {
             }
         }
         if run.len() > 1 {
-            m.tube(&run, 0.0014, 4, M::Steel);
+            m.tube(&run, 0.0014, 3, M::Steel);
         }
         for s in [-1.0f32, 1.0] {
             // helical tension spring from the wire end to the end iron
@@ -736,16 +746,16 @@ pub fn ward_bed(variant: u32) -> Mesh {
                 continue;
             }
             let (a, b) = (vec3(xc, sag(xc, half), s * half), vec3(xc, 0.438, s * 0.924));
-            let n = 34;
+            let n = 25;
             let coil: Vec<Vec3> = (0..=n)
                 .map(|q| {
                     let t = q as f32 / n as f32;
                     let r = 0.0066 * smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.88, 1.0, t));
-                    let w = t * TAU * 5.5;
+                    let w = t * TAU * 4.5;
                     a.lerp(b, t) + vec3(w.cos() * r, w.sin() * r, 0.0)
                 })
                 .collect();
-            m.tube(&coil, 0.0013, 4, M::Steel);
+            m.tube(&coil, 0.0013, 3, M::Steel);
         }
     }
     if k == 3 {
@@ -756,12 +766,24 @@ pub fn ward_bed(variant: u32) -> Mesh {
             p + vec3(0.03 * t, -0.055 * t * d, 0.10 * t * (0.35 + d))
         });
     }
+    // chart holder on the foot end
+    if k != 2 {
+        let t = if k == 3 { posed(vec3(0.13, 0.555, bz + 0.058), vec3(7.0, 0.0, 12.0)) } else { posed(vec3(0.10, 0.56, bz + 0.017), vec3(0.0, 0.0, 0.9)) };
+        let mut c = Mesh::new();
+        c.add(&eased_box(vec3(-0.115, -0.16, 0.0), vec3(0.115, 0.16, 0.0022), 0.001, M::MetalPaint), Affine3A::IDENTITY);
+        c.add(&eased_box(vec3(-0.045, 0.125, 0.002), vec3(0.045, 0.15, 0.009), 0.002, M::Steel), Affine3A::IDENTITY);
+        c.add(&leaf(0.205, 0.285, 0.006, 40 + variant), posed(vec3(0.0, -0.012, 0.0035), vec3(90.0, 0.0, 0.0)));
+        for s in [-1.0, 1.0] {
+            pipe(&mut c, &[vec3(s * 0.07, 0.15, 0.001), vec3(s * 0.07, 0.26, 0.0), vec3(s * 0.07, 0.262, -0.036), vec3(s * 0.07, 0.235, -0.038)], 0.002, 0.012, M::Steel);
+        }
+        m.add(&c, t);
+    }
     settle(&mut m, 0.004, 31 + variant);
     // castors, each swivelled its own way
     for (i, (x, z)) in [(-bx, -bz), (bx, -bz), (-bx, bz), (bx, bz)].into_iter().enumerate() {
         let yaw = g.range(-2.5, 2.5);
         if k == 2 && i == 2 {
-            m.bevel_box(vec3(x - 0.012, 0.085, z - 0.012), vec3(x + 0.012, 0.105, z + 0.012), 0.004, M::Rust);
+            m.add(&eased_box(vec3(x - 0.012, 0.085, z - 0.012), vec3(x + 0.012, 0.105, z + 0.012), 0.004, M::Rust), Affine3A::IDENTITY);
             continue;
         }
         m.add(&castor(0.038, 0.112, M::Rubber), at_yaw(x, 0.0, z, yaw));
@@ -771,7 +793,7 @@ pub fn ward_bed(variant: u32) -> Mesh {
         // three castors left: a rigid lean plus a little twist of the frame
         let x = bed_tilt(2);
         m.deform(|p| x.transform_point3(p) + Vec3::Y * (BED_DROP * 0.25 * (p.x / BED_X) * (p.z / BED_Z)));
-        m.bevel_box(vec3(-0.51, 0.0, 0.93), vec3(-0.40, 0.012, 1.05), 0.002, M::Rust);
+        m.add(&eased_box(vec3(-0.51, 0.0, 0.93), vec3(-0.40, 0.012, 1.05), 0.002, M::Rust), Affine3A::IDENTITY);
     }
     m
 }
@@ -1246,7 +1268,7 @@ pub fn bathtub() -> Mesh {
     let lip = tub_round(seg);
     let round = |u: f32| lip[(u * seg as f32).round() as usize];
     // inside, from the lip down: enamel, a rusty tide line of wandering width, then limescale
-    let tide = |a: f32| 0.452 + 0.010 * wobble(a * 2.3, 4) + 0.005 * wobble(a * 9.0, 5);
+    let tide = |a: f32| 0.486 + 0.010 * wobble(a * 2.3, 4) + 0.005 * wobble(a * 9.0, 5);
     let line = |a: f32| 0.004 + 0.007 * vnoise2(vec2(a * 6.0, 0.0), 0, 6).powi(2);
     // height and depth down the wall as a function of arc length
     let mut arc = vec![0.0f32];
@@ -1383,15 +1405,19 @@ pub fn tub_water() -> Mesh {
     }
     m
 }
-/// Signed distance (roughly) of a plan point outside the tub lip, and the outward direction.
+/// How far the tub lip must grow to pass through a plan point (negative inside), and the outward direction there.
 fn tub_off(p: Vec2) -> (f32, Vec2) {
     let e = if p.y > 0.0 { 3.6 } else { 2.7 };
-    let h = vec2(0.350, 0.900);
-    let q = (p / h).abs().max(Vec2::splat(1e-4));
-    let f = (q.x.powf(e) + q.y.powf(e)).powf(1.0 / e).max(1e-3);
-    let g = vec2(p.x.signum() * (q.x / f).powf(e - 1.0) / h.x, p.y.signum() * (q.y / f).powf(e - 1.0) / h.y);
-    let l = g.length();
-    ((f - 1.0) / l, g / l)
+    let (mut d, mut n) = (0.0f32, Vec2::X);
+    for _ in 0..4 {
+        let h = vec2(0.350, 0.900) + d.max(-0.3);
+        let q = (p / h).abs().max(Vec2::splat(1e-4));
+        let f = (q.x.powf(e) + q.y.powf(e)).powf(1.0 / e).max(1e-3);
+        let g = (q / f).powf(e - 1.0) / h;
+        d += (f - 1.0) / g.dot(q).max(0.2);
+        n = vec2(p.x.signum() * g.x, p.y.signum() * g.y).normalize_or(Vec2::X);
+    }
+    (d, n)
 }
 /// Canvas cover laced over the tub rim with a hemmed neck hole near the head end (centre z = -0.60).
 pub fn tub_canvas() -> Mesh {
@@ -1402,12 +1428,12 @@ pub fn tub_canvas() -> Mesh {
     let (seg, rings) = (108u32, 34u32);
     let lip = tub_round(seg);
     let angle = |i: u32| lip[(i % seg) as usize].0;
-    let mut c = Cloth { p: vec![], v: vec![], w: vec![], uv: vec![], t: vec![], links: vec![], sweeps: 12 };
+    let mut c = Cloth { p: vec![], v: vec![], w: vec![], uv: vec![], t: vec![], links: vec![], bends: vec![], bend: 0.05, sweeps: 18 };
     for r in 0..=rings {
         let k = (r as f32 / rings as f32).powf(1.15);
         for i in 0..seg {
             let a = angle(i);
-            let o = rim(a, 0.119);
+            let o = rim(a, 0.112);
             let q = (hole + vec2(a.cos(), a.sin()) * hr).lerp(vec2(o.x, o.z), k);
             let (d, n) = tub_off(q);
             let down = (d - 0.052).max(0.0);
@@ -1433,7 +1459,7 @@ pub fn tub_canvas() -> Mesh {
         eyes.push(last + i);
     }
     // keep off the roll of the rim
-    c.run(200, 6.0, 0.0, 0.0, |p| {
+    c.run(150, 3.0, 0.0, 0.0, |p| {
         let (d, n) = tub_off(vec2(p.x, p.z));
         let (q, clear) = (vec2(d - 0.0235, p.y - 0.597), 0.0275);
         let l = q.length();
@@ -2301,6 +2327,7 @@ pub fn reception_counter() -> Mesh {
         board(&mut m, vec3(x - 0.226, 0.0, -0.37), vec3(x + 0.226, 0.078, -0.35), w);
     }
     // letter racks under the raised top
+    board(&mut m, vec3(-1.785, high, -0.088), vec3(1.785, high + 0.016, 0.056), w);
     let mut g = Rng::new(1928);
     let (ya, yb) = (0.772f32, high);
     board(&mut m, vec3(-1.77, 0.925, -0.075), vec3(1.77, 0.935, 0.097), w);
@@ -2350,14 +2377,14 @@ pub fn reception_counter() -> Mesh {
     // on the raised top: bell, open ledger with its pen, scattered cards
     let y = 1.129;
     m.add(&bell(), at(0.84, y, 0.300));
-    m.add(&ledger(), at_yaw(-0.10, y, 0.245, 0.06));
-    turned(&mut m, vec3(0.19, y + 0.007, 0.23), vec3(0.5, 0.0, 1.0), &[(0.0008, 0.0), (0.0026, 0.012), (0.0038, 0.03), (0.0042, 0.09), (0.0026, 0.16), (0.0, 0.163)], 9, M::Bakelite);
+    m.add(&ledger(), Affine3A::from_scale_rotation_translation(Vec3::splat(0.95), Quat::from_rotation_y(0.03), vec3(-0.292, y, 0.250)));
+    turned(&mut m, vec3(0.03, y + 0.007, 0.22), vec3(0.5, 0.0, 1.0), &[(0.0008, 0.0), (0.0026, 0.012), (0.0038, 0.03), (0.0042, 0.09), (0.0026, 0.16), (0.0, 0.163)], 9, M::Bakelite);
     m.add(&papers(4, 0.35, 0.05, 28), at(1.15, y, 0.25));
     m.add(&papers(8, 0.9, 0.12, 29), at(-0.95, 0.771, -0.25));
     m.add(&papers(5, 0.5, 0.12, 30), at(1.0, 0.771, -0.25));
     m.add(&book(0.20, 0.30, 0.050, M::Leather), at_yaw(0.12, 0.771, -0.24, 1.35));
     // the sheet nobody finished reading, half over the edge
-    m.add(&leaf(0.21, 0.297, 0.018, 31), posed(vec3(-0.66, y + 0.004, 0.30), vec3(0.0, 21.0, 0.0)));
+    m.add(&leaf(0.21, 0.297, 0.018, 31), posed(vec3(-0.80, y + 0.004, 0.27), vec3(0.0, 21.0, 0.0)));
     m
 }
 /// Brass counter bell.
@@ -2482,3 +2509,29 @@ pub const LIST: &[(&str, fn() -> Mesh)] = &[
         m
     }),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every piece is finite, has unit normals, stands on the floor and keeps to a sane triangle count.
+    #[test]
+    fn pieces_are_sound() {
+        for (name, make) in LIST {
+            let t = std::time::Instant::now();
+            let m = make();
+            let (lo, hi) = m.bounds();
+            eprintln!("{name:20} {:6} tris {:4} ms  {lo:.3} .. {hi:.3}", m.t.len(), t.elapsed().as_millis());
+            assert!(m.v.iter().all(|v| v.p.is_finite() && v.uv.is_finite() && (v.n.length() - 1.0).abs() < 0.01), "{name}: bad vertex");
+            assert!(lo.y > -0.03 && hi.max_element() < 2.5, "{name}: {lo} .. {hi}");
+            assert!((100..70_000).contains(&m.t.len()), "{name}: {} triangles", m.t.len());
+        }
+    }
+    /// Two runs give the same mesh, cloth included.
+    #[test]
+    fn builders_are_deterministic() {
+        for make in [|| bedding(1), tub_canvas, wheelchair] as [fn() -> Mesh; 3] {
+            assert!(make().v == make().v);
+        }
+    }
+}
