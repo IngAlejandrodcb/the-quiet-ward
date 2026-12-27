@@ -293,15 +293,18 @@ pub fn bubble(x: &mut [f32], at: f32, mm: f32, rise: f32, a: f32) {
 }
 /// Many tiny ticks (grit, grass, glass dust, cotton): `rate(t)` per second, power-law loudness.
 pub fn crackle(x: &mut [f32], r: &mut Rng, f: (f32, f32), dec: (f32, f32), a: f32, rate: impl Fn(f32) -> f32) {
-    let n = x.len();
-    let most = (0..=64).map(|i| rate(i as f32 / 64.0 * n as f32 / SR)).fold(1.0, f32::max);
+    let end = x.len() as f32 / SR;
+    let most = (0..=64).map(|i| rate(i as f32 / 64.0 * end)).fold(1.0, f32::max);
     let mut t = 0.0;
-    while t * SR < n as f32 {
-        let d = rate(t);
-        t += if d < 1.0 { 0.01 } else { -(1.0 - r.f()).ln() / d };
-        if d >= 1.0 {
+    loop {
+        t -= (1.0 - r.f()).ln() / most;
+        if t >= end {
+            break;
+        }
+        let d = (rate(t) / most).clamp(0.0, 1.0);
+        if r.f() < d {
             // a thin crowd is also a gentle one
-            let g = a * r.f().max(0.006).powf(-0.42) * 0.42 * (d / most).powf(0.4);
+            let g = a * r.f().max(0.006).powf(-0.42) * 0.42 * d.powf(0.4);
             let g = if r.chance(0.5) { g } else { -g };
             let (f, dec) = (f.0 * (f.1 / f.0).powf(r.f()), r.range(dec.0, dec.1));
             tone(x, t, f, dec, r.range(0.8, 1.1), g);

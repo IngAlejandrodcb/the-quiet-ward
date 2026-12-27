@@ -299,12 +299,12 @@ pub fn heart(n: usize, r: &mut Rng) -> Stereo {
         for (dt, a, f, d, w) in [(0.0, 1.0, 47.0, 0.17, 0.013), (0.29, 0.62, 66.0, 0.11, 0.009)] {
             let mut e = vec![0.0; sm(0.6)];
             let l = if dt == 0.0 { [0.0, 0.028] } else { [0.0, 0.017] };
-            knock(&mut e, 0.0, w, 900.0 * a * g);
-            knock(&mut e, l[1] * r.range(0.9, 1.1), w * 0.8, 520.0 * a * g);
-            let mut chest = Body::new(&[(f, d, 0.0040), (f * 1.62, d * 0.9, 0.0045), (f * 2.7, d * 0.6, 0.0065), (f * 4.3, d * 0.4, 0.0075), (f * 7.0, d * 0.25, 0.0050)], 0.02, r);
+            knock(&mut e, 0.0, w, 190.0 * a * g);
+            knock(&mut e, l[1] * r.range(0.9, 1.1), w * 0.8, 110.0 * a * g);
+            let mut chest = Body::new(&[(f, d, 0.0040), (f * 1.62, d * 0.9, 0.0045), (f * 2.7, d * 0.6, 0.0090), (f * 4.3, d * 0.4, 0.0125), (f * 7.0, d * 0.25, 0.0080)], 0.02, r);
             let mut y = chest.ring(&e);
             // ribs and tissue rub a little
-            puff(&mut y, 0.004, 0.008, 0.07, 230.0, 0.8, 0.30 * a * g, r);
+            puff(&mut y, 0.004, 0.008, 0.07, 230.0, 0.8, 0.20 * a * g, r);
             y.iter_mut().for_each(|v| *v = (*v * 1.3).tanh() * 0.85);
             let at = sm((t + dt * cyc / 0.70).rem_euclid(dur));
             for (j, v) in y.iter().enumerate() {

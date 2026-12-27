@@ -12,6 +12,7 @@ pub enum Space {
 
 /// True-stereo impulse response: [L to L, L to R, R to L, R to R] (the channel order of a 4-channel Web Audio convolver).
 /// Unit energy per input, so a send of 1 returns about as much power as went in. Direct sound is not included.
+#[allow(clippy::type_complexity)]
 pub fn impulse(s: Space) -> [Vec<f32>; 4] {
     // size, wall reflection, (band centre, t60), end of the discrete part, length
     let (dim, wall, bands, mix, len): ([f32; 3], f32, &[(f32, f32)], f32, f32) = match s {
@@ -54,6 +55,7 @@ pub fn impulse(s: Space) -> [Vec<f32>; 4] {
         let e0 = early[sm(mix * 0.5)..sm(mix * 1.2)].iter().map(|x| x * x).sum::<f32>() / sm(mix * 0.7) as f32;
         let tail = tail(n, bands, &mut r);
         let g = (e0 / (tail[sm(mix)..sm(mix * 2.0)].iter().map(|x| x * x).sum::<f32>() / sm(mix) as f32)).sqrt();
+        let g = if s == Space::Hall { g } else { g * 0.7 };
         let mut soft = Svf::new(if s == Space::Hall { 9000.0 } else { 6500.0 }, 0.6);
         early.iter().zip(&tail).enumerate().map(|(i, (a, b))| {
             let t = i as f32 / SR;

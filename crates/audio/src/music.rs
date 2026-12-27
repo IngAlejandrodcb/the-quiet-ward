@@ -60,7 +60,7 @@ pub fn drone_high(n: usize, r: &mut Rng) -> Stereo {
     let root = r.range(505.0, 560.0);
     let s = r.u();
     let mut out = Stereo::new(n);
-    for (g, (ratio, a)) in [(1.0, 0.9), (1.483, 1.0), (2.107, 0.85), (2.943, 0.6), (3.871, 0.42), (5.135, 0.26), (6.72, 0.14)].into_iter().enumerate() {
+    for (g, (ratio, a)) in [(1.0, 0.65), (1.483, 0.95), (2.107, 0.85), (2.943, 0.6), (3.871, 0.42), (5.135, 0.26), (6.72, 0.14)].into_iter().enumerate() {
         let gs = s + 100 * g as u32;
         for v in 0..3u32 {
             let f0 = root * ratio * 2f32.powf(([-0.23, 0.0, 0.31][v as usize] + 0.05 * white(r)) / 12.0);
@@ -72,7 +72,7 @@ pub fn drone_high(n: usize, r: &mut Rng) -> Stereo {
                 let t = i as f32 / SR;
                 if i % 32 == 0 {
                     // each plate swells on its own, all lean downwards together
-                    let sw = smoothstep(-0.35, 0.8, wob_loop(t, dur, 0.19 * rr, gs + v));
+                    let sw = smoothstep(-0.25, 0.85, wob_loop(t, dur, 0.19 * rr, gs + v));
                     e = a * (0.03 + sw * sw) * (1.0 + 0.25 * wob(t, 6.3 * rr, gs + 10 + v));
                     drift = 1.0 + 0.009 * wob(t, 0.4, gs + 20) + 0.004 * wob(t, 0.7, gs + 21 + v) + 0.016 * wob_loop(t, dur, 0.12, s);
                 }
@@ -413,7 +413,7 @@ pub fn clean_hum(n: usize, r: &mut Rng) -> Stereo {
     let f = snap(100.0, dur);
     let mut out = bed(n, r, |c| {
         let (mut p, mut a, mut b) = (Pink::default(), Svf::new([310.0, 330.0][c], 0.5), Svf::new(4200.0, 0.5));
-        move |_, q| { let x = p.run(q); 0.16 * a.lp(x) + 0.016 * b.bp(x) }
+        move |_, q| { let x = p.run(q); 0.13 * a.bp(x) + 0.016 * b.bp(x) }
     });
     let amp = [1.0, 0.55, 0.32, 0.36, 0.14, 0.17, 0.07, 0.09, 0.04, 0.06, 0.02, 0.035];
     let ph: Vec<f32> = amp.iter().map(|_| r.f()).collect();

@@ -63,10 +63,10 @@ pub fn spec(s: Sfx) -> Spec {
         RoomTone => lp(12.0, -49.0, Ambience, 0.0, 0.15, 0.4, 0.4),
         CorridorTone => lp(20.0, -40.0, Ambience, 0.25, 0.0, 0.5, 0.5),
         WaterDrips => lp(20.0, -39.0, Ambience, 0.55, 0.05, 0.3, 0.6),
-        TvStatic => lp(12.0, -22.0, Ambience, 0.0, 0.22, 0.02, 0.012),
+        TvStatic => lp(12.0, -24.0, Ambience, 0.0, 0.22, 0.02, 0.012),
         LampBuzz => lp(6.0, -36.0, Ambience, 0.14, 0.10, 0.02, 0.02),
-        CleanHum => lp(17.9, -23.0, Ambience, 0.10, 0.30, 0.05, 0.25),
-        GurneyRoll => lp(8.0, -22.0, Fx, 0.12, 0.22, 0.25, 0.3),
+        CleanHum => lp(17.9, -26.0, Ambience, 0.10, 0.30, 0.05, 0.25),
+        GurneyRoll => lp(8.0, -25.0, Fx, 0.12, 0.22, 0.25, 0.3),
         Drone => lp(24.0, -31.0, Score, 0.06, 0.0, 1.6, 1.4),
         DroneHigh => lp(20.0, -33.0, Score, 0.45, 0.0, 1.4, 0.9),
         Whispers => lp(16.0, -33.0, Score, 0.18, 0.12, 0.6, 0.5),
@@ -77,17 +77,17 @@ pub fn spec(s: Sfx) -> Spec {
         Thunder => one(9.0, -23.0, 0.04, 0.0),
         TorchClick => one(0.22, -37.0, 0.05, 0.12),
         TorchFlicker => one(1.5, -33.0, 0.07, 0.12),
-        StepGrass => one(0.8, -32.0, 0.0, 0.0),
-        StepWet => one(0.85, -28.0, 0.24, 0.05),
-        StepTile => one(0.62, -30.0, 0.24, 0.05),
+        StepGrass => one(0.8, -24.0, 0.0, 0.0),
+        StepWet => one(0.85, -26.0, 0.24, 0.05),
+        StepTile => one(0.62, -28.0, 0.24, 0.05),
         StepRun => one(0.6, -18.0, 0.26, 0.05),
         DoorCreak => one(3.4, -25.0, 0.30, 0.05),
-        DoorSlam => one(2.6, -8.0, 0.42, 0.05),
+        DoorSlam => one(2.6, -8.7, 0.42, 0.05),
         WheelSqueak => one(3.6, -29.0, 0.34, 0.05),
         LampOn => one(1.9, -27.0, 0.26, 0.05),
         LampOff => one(1.7, -15.0, 0.36, 0.05),
-        LampBurst => one(2.4, -9.0, 0.30, 0.05),
-        Stinger => one(5.6, -7.5, 0.16, 0.0),
+        LampBurst => one(2.4, -10.0, 0.30, 0.05),
+        Stinger => one(5.6, -8.2, 0.16, 0.0),
         SubDrop => one(3.6, -19.0, 0.04, 0.0),
         SheetRustle => one(1.5, -36.0, 0.10, 0.15),
         BedCreak => one(2.4, -31.0, 0.20, 0.15),
@@ -159,7 +159,7 @@ pub fn synth(sfx: Sfx, dur: f32, seed: u32) -> Stereo {
         SheetPull => foley::sheet_pull(d.max(0.8), r),
         Silence => return Stereo::new(n),
     };
-    // no offset, nothing below hearing
+    // no offset, nothing below hearing, no step at either end
     for c in [&mut x.l, &mut x.r] {
         if sp.looped {
             let m = c.iter().map(|v| *v as f64).sum::<f64>() / n as f64;
@@ -168,6 +168,7 @@ pub fn synth(sfx: Sfx, dur: f32, seed: u32) -> Stereo {
             dsp::highpass(c, 22.0);
             let k = dsp::sm(0.0025);
             c.iter_mut().rev().take(k).enumerate().for_each(|(i, v)| *v *= i as f32 / k as f32);
+            c.iter_mut().take(24).enumerate().for_each(|(i, v)| *v *= i as f32 / 24.0);
         }
     }
     let now = if sp.looped { loud::windows(&x, x.secs()).into_iter().fold(-120.0, f32::max) } else { loud::max_loudness(&x, 0.1) };

@@ -34,7 +34,7 @@ pub fn rain_outside(n: usize, r: &mut Rng) -> Stereo {
             let g = 1.0 + 0.20 * wob(t, 0.27, gust) + 0.12 * wob(t, 0.9, gust + 1 + c as u32);
             let w = white(q);
             let x = p.run(q) + 0.12 * w;
-            (lp.lp(hp.hp(x)) + 0.5 * mid.bp(w) + 0.16 * low.bp(x)) * g * 0.115
+            (lp.lp(hp.hp(x)) + 0.5 * mid.bp(w) + 0.16 * low.bp(x)) * g * 0.062
         }
     });
     // leaves and grass blades, stone, puddles
@@ -49,9 +49,9 @@ pub fn rain_outside(n: usize, r: &mut Rng) -> Stereo {
         let (at, mm, rise) = (r.range(0.002, 0.009), r.range(0.55, 2.1), r.range(0.02, 0.12));
         bubble(x, at, mm, rise, 0.9);
     });
-    scatter(&mut out, &leaf, 1500.0, 0.0048, 24.0, 1.0, r);
-    scatter(&mut out, &stone, 1100.0, 0.0056, 34.0, 1.0, r);
-    scatter(&mut out, &pond, 420.0, 0.0058, 22.0, 0.9, r);
+    scatter(&mut out, &leaf, 1100.0, 0.0068, 20.0, 1.0, r);
+    scatter(&mut out, &stone, 900.0, 0.0105, 22.0, 1.0, r);
+    scatter(&mut out, &pond, 340.0, 0.0100, 12.0, 0.9, r);
     // drops on the hood, right by the ears
     let hood = pool(40, r, 0.05, |x, r| {
         tone(x, 0.0, r.range(190.0, 420.0), r.range(0.014, 0.03), 0.7, 1.0);
