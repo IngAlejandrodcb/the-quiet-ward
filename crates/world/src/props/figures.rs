@@ -672,7 +672,7 @@ fn tailor(c: &Cloth, f: Finish, relief: Option<Relief>) -> Mesh {
                 // squeeze the air out between skin and cloth without letting layers cross
                 let x = Vec3::from(*p);
                 let d = r.skin.dist(x) - 0.005;
-                let to = if d < 0.0 { 0.0 } else { d * lerp(0.2, 1.0, smoothstep(0.0, 0.04, d)) };
+                let to = if d < 0.0 { 0.0 } else { d * lerp(0.15, 1.0, smoothstep(0.0, 0.055, d)) };
                 *p += Vec3A::from(r.skin.normal(x)) * ((to - d) * smoothstep(0.0, 0.45, near));
             }
         }
@@ -824,6 +824,13 @@ struct Pose {
 }
 impl Pose {
     fn solid(&self) -> Solid {
+        let mut s = self.trunk();
+        (0..2).for_each(|k| self.arm(&mut s, k));
+        head(&mut s, self.head, self.qh);
+        s
+    }
+    /// Torso, shoulders and legs.
+    fn trunk(&self) -> Solid {
         let mut s = Solid::default();
         let g = self.girth;
         s.egg(self.pelvis, self.qp, vec3(0.165, 0.105, 0.115) * g, 0.02);
@@ -834,16 +841,18 @@ impl Pose {
             let x = if k == 0 { -1.0 } else { 1.0 };
             let hip = self.pelvis + self.qp * vec3(x * 0.088, 0.0, 0.0);
             s.limb(self.neck + self.qc * vec3(0.0, -0.035, 0.0), self.shoulder[k], 0.05 * g, 0.052 * g, 0.04);
-            s.limb(self.shoulder[k], self.elbow[k], 0.050 * g, 0.038 * g, 0.02);
-            s.limb(self.elbow[k], self.hand[k], 0.039 * g, 0.027 * g, 0.015);
-            let d = (self.hand[k] - self.elbow[k]).normalize_or(Vec3::NEG_Y);
-            s.limb(self.hand[k], self.hand[k] + d * 0.10, 0.030, 0.017, 0.02);
             s.limb(hip, self.knee[k], 0.080 * g, 0.058 * g, 0.04);
             s.limb(self.knee[k], self.ankle[k], 0.060 * g, 0.052 * g, 0.02);
             s.limb(self.ankle[k] - self.toe[k] * 0.03, self.ankle[k] + self.toe[k] * 0.17 - Vec3::Y * 0.035, 0.048, 0.044, 0.02);
         }
-        head(&mut s, self.head, self.qh);
         s
+    }
+    fn arm(&self, s: &mut Solid, k: usize) {
+        let g = self.girth;
+        s.limb(self.shoulder[k], self.elbow[k], 0.050 * g, 0.038 * g, 0.02);
+        s.limb(self.elbow[k], self.hand[k], 0.039 * g, 0.027 * g, 0.015);
+        let d = (self.hand[k] - self.elbow[k]).normalize_or(Vec3::NEG_Y);
+        s.limb(self.hand[k], self.hand[k] + d * 0.10, 0.030, 0.017, 0.02);
     }
     /// Trouser legs up to `top` and shoes: what shows where the hem lifts.
     fn feet(&self, top: f32) -> Mesh {
@@ -978,13 +987,13 @@ impl Drop<'_> {
         };
         weigh(&mut c);
         c.run(self.fall, 1.0 / 420.0, &e, (0.4, 2.0), |_, _| ());
-        let face = |cling: f32| self.face.map(|f| Face { c: f.0.into(), r: 0.35, cling, wind: (f.1 * -10.0).into() });
-        e = World { body: Some(&body), bend: 2.5e-4, cling: (self.cling, 0.2), face: face(25.0), mu: 0.7, ..World::default() };
+        let face = |cling: f32| self.face.map(|f| Face { c: f.0.into(), r: 0.21, cling, wind: (f.1 * -10.0).into() });
+        e = World { body: Some(&body), bend: 2.5e-4, cling: (self.cling, 0.2), face: face(70.0), mu: 0.7, ..World::default() };
         c.run(0.8, 1.0 / 420.0, &e, (1.0, 3.0), |_, _| ());
         c.iron();
         c = c.refined(2);
         weigh(&mut c);
-        e = World { bend: 1.2e-4, cling: (4.0, 0.2), face: face(15.0), ..e };
+        e = World { bend: 1.2e-4, cling: (4.0, 0.2), face: face(40.0), ..e };
         c.run(0.65, 1.0 / 640.0, &e, (2.0, 14.0), |_, _| ());
         c.iron();
         c
@@ -992,7 +1001,7 @@ impl Drop<'_> {
 }
 /// Neck and facing of a pose, for `Drop::face`.
 fn facing(p: &Pose) -> Option<(Vec3, Vec3)> {
-    Some((p.head + p.qh * vec3(0.0, -0.03, 0.05), p.qh * Vec3::Z))
+    Some((p.head + p.qh * vec3(0.0, -0.03, 0.10), p.qh * Vec3::Z))
 }
 fn relief<'a>(skin: &'a Solid, p: &Pose) -> Option<Relief<'a>> {
     Some(Relief { skin, c: p.head + p.qh * vec3(0.0, -0.03, 0.09), r: 0.13 })
@@ -1093,6 +1102,625 @@ pub fn sheeted_standing(variant: u32) -> Mesh {
     m
 }
 
+// ------------------------------------------------------------------------------------------------ beds
+
+/// Mattress top of the ward beds.
+const BED: f32 = 0.58;
+
+/// A body on its back on a ward bed, head at -Z. The feet fall outwards.
+fn supine() -> Pose {
+    let y = BED + 0.105;
+    let pelvis = vec3(0.01, y, 0.02);
+    let neck = vec3(-0.005, y + 0.005, -0.55);
+    let qp = turn(-90.0, 0.0, 0.0);
+    let qh = turn(-78.0, 9.0, 0.0);
+    let shoulder = [vec3(-0.18, y - 0.01, -0.47), vec3(0.18, y - 0.01, -0.47)];
+    let hand = [vec3(-0.27, BED + 0.045, 0.06), vec3(0.10, BED + 0.235, -0.13)];
+    Pose {
+        pelvis,
+        chest: vec3(0.0, y + 0.015, -0.31),
+        neck,
+        head: vec3(-0.01, y + 0.055, -0.715),
+        qp,
+        qc: qp,
+        qh,
+        shoulder,
+        elbow: [vec3(-0.27, BED + 0.05, -0.19), vec3(0.27, BED + 0.07, -0.21)],
+        hand,
+        knee: [vec3(-0.11, BED + 0.085, 0.43), vec3(0.10, BED + 0.10, 0.43)],
+        ankle: [vec3(-0.10, BED + 0.06, 0.80), vec3(0.09, BED + 0.06, 0.80)],
+        toe: [vec3(-0.42, 0.98, 0.16), vec3(0.34, 1.02, 0.18)],
+        girth: 0.98,
+    }
+}
+/// Mattress, and walls where the iron ends of the bed stop the sheet.
+fn mattress() -> Solid {
+    let mut s = Solid::default();
+    s.slab(vec3(0.0, BED - 0.105, 0.0), Quat::IDENTITY, vec3(0.438, 0.105, 0.95), 0.035, 0.0);
+    for z in [-1.0, 1.0] {
+        s.slab(vec3(0.0, BED + 0.1, z * 1.055), Quat::IDENTITY, vec3(0.75, 0.55, 0.1), 0.02, 0.0);
+    }
+    s
+}
+/// Mattress, thin pillow and the body on them.
+fn bed_with(p: &Pose) -> Solid {
+    let mut s = mattress();
+    s.slab(vec3(0.0, BED + 0.02, -0.74), Quat::IDENTITY, vec3(0.31, 0.045, 0.19), 0.044, 0.05);
+    s.0.extend(p.solid().0);
+    s
+}
+/// The sheet falling over the bed, as the lying figure wears it.
+fn bed_sheet(solid: &Solid, p: &Pose, seed: u32) -> Cloth {
+    Drop {
+        body: solid,
+        before: solid,
+        cell: 0.015,
+        size: vec2(1.90, 2.16),
+        off: vec2(0.02, -0.02),
+        top: vec3(0.0, BED + 0.30, 0.0),
+        yaw: 0.025,
+        face: facing(p),
+        cling: 6.0,
+        grain: 0.0175,
+        fall: 1.0,
+        seed,
+    }
+    .run()
+}
+
+/// A body on its back under a sheet. Bed convention: head at -Z, mattress top at 0.58, the bed itself is not included.
+pub fn sheeted_lying() -> Mesh {
+    let p = supine();
+    let solid = bed_with(&p);
+    let c = bed_sheet(&solid, &p, 501);
+    tailor(&c, Finish { m: M::Sheet, cell: 0.0165, hem: [true; 4], creases: 0.8, seed: 81 }, relief(&solid, &p))
+}
+
+/// The same bed a moment later: nobody in it. The sheet has sunk into the hollow the body left.
+pub fn sheet_flat() -> Mesh {
+    let p = supine();
+    let mut c = bed_sheet(&bed_with(&p), &p, 501);
+    let mut s = mattress();
+    // the dent: the body pressed a little into the mattress
+    let sink = Vec3::Y * -0.068;
+    s.1 = p.solid().0.iter().map(|(x, _)| match *x {
+        Shape::Limb { a, b, ra, rb } => Shape::Limb { a: vec3(a.x, a.y.min(BED + 0.12), a.z) + sink, b: vec3(b.x, b.y.min(BED + 0.12), b.z) + sink, ra, rb },
+        Shape::Egg { c, q, r } => Shape::Egg { c: c + sink, q, r },
+        Shape::Slab { c, q, h, r } => Shape::Slab { c: c + sink, q, h, r },
+    }).collect();
+    let f = Field::bake(&s, 0.013);
+    let e = World { body: Some(&f), bend: 0.9e-4, cling: (3.0, 0.2), mu: 0.55, thick: 0.6, ..World::default() };
+    c.run(0.9, 1.0 / 560.0, &e, (0.6, 10.0), |_, _| ());
+    c.iron();
+    tailor(&c, Finish { m: M::Sheet, cell: 0.0165, hem: [true; 4], creases: 1.0, seed: 82 }, None)
+}
+
+/// The ceiling bed: the set turns this prop upside down, so down is +Y here. The sheet is tucked under the
+/// mattress along both sides and hangs off it with the weight of the body in it; one corner has come loose.
+pub fn sheeted_hanging() -> Mesh {
+    let mut p = supine();
+    // the body has dropped off the mattress into the sheet
+    let drop = Vec3::Y * 0.10;
+    for v in [&mut p.pelvis, &mut p.chest, &mut p.neck, &mut p.head] {
+        *v += drop;
+    }
+    for a in [&mut p.shoulder, &mut p.elbow, &mut p.hand, &mut p.knee, &mut p.ankle] {
+        a.iter_mut().for_each(|v| *v += drop);
+    }
+    p.hand[0].y += 0.12;
+    p.elbow[0].y += 0.05;
+    let mut solid = mattress();
+    solid.0.truncate(1);
+    solid.0.extend(p.solid().0);
+    let body = Field::bake(&solid, 0.015);
+    let (w, l) = (1.62f32, 2.2f32);
+    let (nu, nv) = (47, 63);
+    let place = |q: Vec2| {
+        // tucked edges sit under the sides of the mattress; the slack arches between them
+        let t = q.x / w * 2.0;
+        let x = 0.445 * (t * 1.3).clamp(-1.0, 1.0);
+        let side = ((t.abs() - 0.77) / 0.23).clamp(0.0, 1.0);
+        let n = fbm2(q * 3.1 + 4.4, 0, 3, 77) - 0.5;
+        vec3(x + side * 0.012 * t.signum(), BED + 0.42 * (1.0 - t * t).max(0.0) - 0.16 * side + 0.05 * n, q.y / l * 2.0 * 0.955)
+    };
+    let mut c = Cloth::sheet(w, l, nu, nv, place);
+    let pin = |c: &mut Cloth, every: f32| {
+        for k in 0..c.p.len() {
+            let (i, j) = (k % c.nu, k / c.nu);
+            let z = j as f32 / (c.nv - 1) as f32;
+            let loose = i == c.nu - 1 && z > 0.70;
+            let tuck = (i == 0 || i == c.nu - 1) && ((z * l / every).fract() < 0.55);
+            let end = (j == 0 || j == c.nv - 1 && i < c.nu * 2 / 3) && ((i as f32 / c.nu as f32 * w / every).fract() < 0.4);
+            c.w[k] = if (tuck || end) && !loose { 0.0 } else { 1.0 };
+        }
+    };
+    pin(&mut c, 0.24);
+    let up = Vec3A::new(0.0, 9.81, 0.0);
+    let mut e = World { body: Some(&body), g: up, floor: -9.0, bend: 2.5e-4, ..World::default() };
+    c.run(1.6, 1.0 / 420.0, &e, (0.4, 3.0), |_, _| ());
+    c.iron();
+    c = c.refined(2);
+    pin(&mut c, 0.24);
+    e.bend = 1.1e-4;
+    c.run(0.7, 1.0 / 600.0, &e, (2.0, 14.0), |_, _| ());
+    c.iron();
+    tailor(&c, Finish { m: M::Sheet, cell: 0.017, hem: [true; 4], creases: 0.8, seed: 83 }, None)
+}
+
+// ------------------------------------------------------------------------------------------ the presence
+
+/// Long-fingered hand from the wrist `w` along `d`, back of the hand towards `up`; `curl` bends the fingers.
+fn hand(w: Vec3, d: Vec3, up: Vec3, curl: f32, size: f32, thumb: f32) -> Mesh {
+    let side = d.cross(up).normalize_or(Vec3::X);
+    let up = side.cross(d);
+    let mut s = Solid::default();
+    let at = |x: f32, y: f32, z: f32| w + (side * x + up * y + d * z) * size;
+    s.limb(at(0.0, 0.0, -0.05), at(0.0, 0.0, 0.03), 0.021 * size, 0.024 * size, 0.0);
+    for (k, x) in [-0.027f32, -0.009, 0.010, 0.027].into_iter().enumerate() {
+        let len = [0.92, 1.0, 0.95, 0.78][k];
+        let c = curl * (0.8 + 0.25 * k as f32);
+        s.limb(at(x * 0.55, 0.0, 0.0), at(x, 0.004, 0.092), 0.013 * size, 0.0115 * size, 0.012 * size);
+        let (mut q, mut a) = (at(x, 0.004, 0.092), 0.35 * c);
+        for (l, r) in [(0.050, 0.0098), (0.036, 0.0086), (0.029, 0.0072)] {
+            let n = q + (d * a.cos() - up * a.sin() + side * x * 2.2) * (l * len * size);
+            s.limb(q, n, r * size, r * 0.9 * size, 0.004 * size);
+            (q, a) = (n, a + 0.75 * c);
+        }
+    }
+    let t = thumb;
+    s.limb(at(0.012 * t, -0.004, 0.0), at(0.038 * t, -0.014, 0.05), 0.014 * size, 0.0115 * size, 0.012 * size);
+    s.limb(at(0.038 * t, -0.014, 0.05), at(0.052 * t, -0.022, 0.092), 0.0105 * size, 0.0088 * size, 0.004 * size);
+    s.limb(at(0.052 * t, -0.022, 0.092), at(0.057 * t, -0.031, 0.122), 0.0088 * size, 0.007 * size, 0.004 * size);
+    s.mesh(0.0052, M::Sheet, |p| 0.0012 * (vnoise3(p * 110.0, 3) - 0.5))
+}
+
+/// Sleeve from the shoulder to just past the wrist, wide at the cuff.
+fn sleeve(p: &Pose, k: usize, seed: u32) -> Mesh {
+    let mut arm = Solid::default();
+    p.arm(&mut arm, k);
+    let f = Field::bake(&arm, 0.012);
+    let d = (p.hand[k] - p.elbow[k]).normalize_or(Vec3::NEG_Y);
+    let top = p.shoulder[k].lerp(p.neck, 0.16) + Vec3::Y * 0.012;
+    let axis = curve(&[top, p.shoulder[k].lerp(p.elbow[k], 0.5), p.elbow[k], p.hand[k] + d * 0.035], 12);
+    let len: f32 = axis.windows(2).map(|w| w[0].distance(w[1])).sum();
+    let (nu, nv) = (26usize, ((len / 0.021) as usize).max(12));
+    let (mut pts, mut su) = (Vec::with_capacity(nu * nv), vec![]);
+    for j in 0..nv {
+        let t = j as f32 / (nv - 1) as f32;
+        let x = t * (axis.len() - 1) as f32;
+        let i = (x as usize).min(axis.len() - 2);
+        let c = axis[i].lerp(axis[i + 1], x - i as f32);
+        let dir = (axis[i + 1] - axis[i]).normalize_or(Vec3::NEG_Y);
+        let r = lerp(0.066, 0.083, t);
+        let a = (Vec3::X - dir * dir.x).normalize_or(Vec3::Z);
+        let b = dir.cross(a);
+        su.push(std::f32::consts::TAU * r * 1.12 / nu as f32);
+        pts.extend((0..nu).map(|i| {
+            let q = i as f32 / nu as f32 * std::f32::consts::TAU;
+            let n = 1.0 + 0.16 * (vnoise2(vec2(q * 1.6, t * 9.0), 0, seed) - 0.5);
+            Vec3A::from(c + (a * q.cos() + b * q.sin()) * r * n)
+        }));
+    }
+    // a little too long, so that it rucks above the wrist
+    let mut c = Cloth::from_points(pts, nu, nv, true, su, len * 1.07 / (nv - 1) as f32);
+    c.w[..nu].fill(0.0);
+    let e = World { body: Some(&f), bend: 2.4e-4, mu: 0.6, thick: 0.6, floor: 0.01, ..World::default() };
+    c.run(1.1, 1.0 / 480.0, &e, (0.6, 10.0), |_, _| ());
+    c.iron();
+    tailor(&c, Finish { m: M::ClothDark, cell: 0.0135, hem: [false, false, false, true], creases: 0.0, seed }, None)
+}
+
+/// Floor-length coat hanging from the neck: a tube of cloth flared towards the hem.
+fn gown(p: &Pose, seed: u32) -> Mesh {
+    let f = Field::bake(&p.trunk(), 0.016);
+    let half = p.shoulder[1].distance(p.shoulder[0]) * 0.5 + 0.035;
+    let drop = p.neck.y - 0.02;
+    let (nu, nv) = (64usize, 60usize);
+    // distance down the cloth: 0.24 m across the yoke, then straight to the floor and a little more
+    let yoke = 0.24;
+    let len = yoke + drop - 0.10 + 0.07;
+    let sv = len / (nv - 1) as f32;
+    let mut pts = Vec::with_capacity(nu * nv);
+    let mut su = vec![];
+    for j in 0..nv {
+        let s = j as f32 * sv;
+        let y = smoothstep(0.0, yoke, s);
+        let down = ((s - yoke) / (len - yoke)).max(0.0);
+        let (a, b) = (lerp(0.072, half, y) + 0.20 * down, lerp(0.072, 0.135, y) + 0.22 * down);
+        let round = std::f32::consts::PI * (3.0 * (a + b) - ((3.0 * a + b) * (a + 3.0 * b)).sqrt());
+        su.push(round * lerp(1.0, 1.22, smoothstep(0.0, 0.5, down)) / nu as f32);
+        let mid = p.neck.lerp(vec3(0.0, 0.0, 0.01), (s / len).powf(0.8));
+        let h = (p.neck.y - 0.02 - 0.11 * y - (s - yoke).max(0.0)).max(0.02);
+        pts.extend((0..nu).map(|i| {
+            let q = i as f32 / nu as f32 * std::f32::consts::TAU;
+            let n = 1.0 + down * (0.16 * (q * 9.0 + 2.0 * vnoise2(vec2(q, 0.3), 0, seed)).sin() + 0.2 * (vnoise2(vec2(q * 2.3, s * 2.0), 0, seed + 1) - 0.5));
+            Vec3A::new(mid.x + a * n * q.cos(), h, mid.z + b * n * q.sin())
+        }));
+    }
+    let mut c = Cloth::from_points(pts, nu, nv, true, su, sv);
+    let hang = |c: &mut Cloth| {
+        for j in 0..c.nv {
+            let w = if j == 0 { 0.0 } else { lerp(0.15, 1.0, j as f32 / c.nv as f32) };
+            c.w[j * c.nu..(j + 1) * c.nu].fill(w);
+        }
+    };
+    hang(&mut c);
+    let mut e = World { body: Some(&f), bend: 4e-4, mu: 0.4, ..World::default() };
+    c.run(1.7, 1.0 / 400.0, &e, (0.5, 4.0), |_, _| ());
+    c.iron();
+    c = c.refined(2);
+    hang(&mut c);
+    e.bend = 2.2e-4;
+    c.run(0.55, 1.0 / 600.0, &e, (2.0, 14.0), |_, _| ());
+    c.iron();
+    tailor(&c, Finish { m: M::ClothDark, cell: 0.019, hem: [false, false, false, true], creases: 0.0, seed }, None)
+}
+
+/// Pale sheet over the head, tied round the neck with cord, its corners lying on the shoulders.
+fn hood(p: &Pose, seed: u32) -> Mesh {
+    let mut solid = p.solid();
+    // room for the coat that is already there
+    solid.limb(p.shoulder[0], p.shoulder[1], 0.062, 0.062, 0.05);
+    let f = Field::bake(&solid, 0.0125);
+    let axis = (p.head - p.neck).normalize_or(Vec3::Y);
+    let knot = p.neck + axis * 0.045;
+    let mut r = Rng::new(seed);
+    let (size, yaw) = (1.34f32, r.range(0.5, 0.95));
+    let q = Quat::from_rotation_y(yaw);
+    let top = p.head + Vec3::Y * 0.125;
+    let mut c = Cloth::sheet(size, size, 40, 40, |o| {
+        let n = fbm2(o * 3.0 + 2.2, 0, 3, seed) - 0.5;
+        top + q * vec3(o.x + 0.03, 0.05 + 0.06 * n, o.y - 0.02)
+    });
+    let (kn, ax) = (Vec3A::from(knot), Vec3A::from(axis));
+    // the cord tightens: anything that crosses the plane of the knot is drawn in to the neck
+    let tie = move |c: &mut Cloth, reach: f32| {
+        for k in 0..c.p.len() {
+            let d = c.p[k] - kn;
+            let h = d.dot(ax);
+            let flat = d - ax * h;
+            let l = flat.length();
+            let max = reach + (h.abs() * 1.1).powf(1.3);
+            if h.abs() < 0.10 && l > max {
+                c.p[k] -= flat * ((l - max) / l * 0.35);
+            }
+        }
+    };
+    let mut e = World { body: Some(&f), bend: 2.2e-4, mu: 0.5, thick: 0.7, ..World::default() };
+    c.run(0.8, 1.0 / 420.0, &e, (0.4, 2.0), |_, _| ());
+    let face = |cling: f32| facing(p).map(|f| Face { c: f.0.into(), r: 0.21, cling, wind: (f.1 * -10.0).into() });
+    e = World { cling: (6.0, 0.15), face: face(50.0), thick: 0.45, ..e };
+    c.run(0.9, 1.0 / 420.0, &e, (1.0, 4.0), |c, t| tie(c, lerp(0.26, 0.080, smoothstep(0.0, 0.6, t))));
+    c.iron();
+    c = c.refined(2);
+    e = World { bend: 1.1e-4, face: face(30.0), ..e };
+    c.run(0.6, 1.0 / 640.0, &e, (2.0, 14.0), |c, _| tie(c, 0.078));
+    c.iron();
+    let mut m = tailor(&c, Finish { m: M::Sheet, cell: 0.0115, hem: [true; 4], creases: 1.0, seed }, relief(&solid, p));
+    // three turns of cord laid on what is really there, a knot, two tails
+    let (sx, sz) = { let s = axis.any_orthonormal_vector(); (s, axis.cross(s)) };
+    let mut turns = vec![];
+    for i in 0..=108 {
+        let a = i as f32 / 36.0 * std::f32::consts::TAU;
+        let dir = sx * a.cos() + sz * a.sin();
+        let y = 0.006 * (i as f32 / 36.0 - 1.5) + 0.003 * (a * 2.0).sin();
+        let out = c.p.iter().fold(0.075f32, |m, q| {
+            let d = Vec3::from(*q) - knot;
+            let h = d.dot(axis);
+            let o = d.dot(dir);
+            if (h - y).abs() < 0.014 && (d - axis * h - dir * o).length() < 0.018 { m.max(o) } else { m }
+        });
+        turns.push(knot + axis * y + dir * (out.min(0.105) + 0.003));
+    }
+    for _ in 0..2 {
+        let o = turns.clone();
+        (1..o.len() - 1).for_each(|i| turns[i] = (o[i - 1] + o[i] * 2.0 + o[i + 1]) * 0.25);
+    }
+    m.tube(&turns, 0.0032, 6, M::Mattress);
+    let front = (p.qh * Vec3::Z - axis * axis.dot(p.qh * Vec3::Z)).normalize_or(Vec3::Z);
+    let k = turns.iter().copied().max_by(|a, b| (*a - knot).dot(front).total_cmp(&(*b - knot).dot(front))).unwrap_or(knot);
+    m.sphere(k + front * 0.004, 0.009, 10, M::Mattress);
+    for s in [-1.0f32, 1.0] {
+        let side = axis.cross(front) * s;
+        let l = r.range(0.13, 0.22);
+        let t = curve(&[k + front * 0.006, k + front * 0.016 + side * 0.014 - Vec3::Y * 0.02, k + front * 0.018 + side * 0.022 - Vec3::Y * l * 0.55, k + front * 0.022 + side * 0.018 - Vec3::Y * l], 6);
+        m.tube(&t, 0.0028, 6, M::Mattress);
+    }
+    m
+}
+
+/// The presence: 2.35 m, thin, arms too long, dark floor-length coat, pale sheet tied over the head. Faces +Z.
+/// 0 waiting, head tilted; 1 one arm reaching towards +Z; 2 stooped, head hanging.
+pub fn tall_figure(variant: u32) -> Mesh {
+    let (head, sway, hands) = match variant % 3 {
+        0 => ([9.0, 0.0, 19.0], 0.015, [vec3(-0.30, 0.79, 0.06), vec3(0.31, 0.76, 0.04)]),
+        1 => ([6.0, -4.0, -14.0], -0.01, [vec3(-0.13, 1.72, 0.93), vec3(0.30, 0.78, 0.0)]),
+        _ => ([38.0, 6.0, 9.0], 0.02, [vec3(-0.27, 0.72, 0.22), vec3(0.29, 0.74, 0.20)]),
+    };
+    let mut p = standing(2.33, head, sway, hands, 1.18, 0.80);
+    if variant % 3 == 2 {
+        // stoop: neck and shoulders come forward over the feet
+        let lean = |v: Vec3| v + vec3(0.0, -0.05, 0.17) * smoothstep(1.2, 2.0, v.y);
+        for v in [&mut p.chest, &mut p.neck, &mut p.head, &mut p.shoulder[0], &mut p.shoulder[1]] {
+            *v = lean(*v);
+        }
+        p.head += vec3(0.0, -0.03, 0.05);
+    }
+    let seed = 1200 + 10 * variant;
+    let mut m = gown(&p, seed);
+    for k in 0..2 {
+        m.add(&sleeve(&p, k, seed + 1 + k as u32), Affine3A::IDENTITY);
+        let d = (p.hand[k] - p.elbow[k]).normalize_or(Vec3::NEG_Y);
+        let reach = variant % 3 == 1 && k == 0;
+        let up = if reach { Vec3::Y } else { vec3(if k == 0 { -1.0 } else { 1.0 }, 0.0, 0.25) };
+        let d = if reach { (d + Vec3::Y * 0.12).normalize() } else { (d + Vec3::NEG_Y * 0.7).normalize() };
+        let thumb = if k == 0 { -1.0 } else { 1.0 } * if reach { 1.0 } else { 1.0 };
+        m.add(&hand(p.hand[k] + d * 0.02, d, up, if reach { 0.32 } else { 0.42 }, 1.28, thumb), Affine3A::IDENTITY);
+    }
+    m.add(&hood(&p, seed + 5), Affine3A::IDENTITY);
+    m
+}
+
+// ------------------------------------------------------------------------------------------ the explorer
+
+/// Lens of the torch in the explorer's hand (it shines along -Z, a little down).
+pub const EXPLORER_LAMP: Vec3 = vec3(0.235, 1.085, -0.60);
+
+/// The player as the television sees them: 1.78 m, hooded rain jacket, pack, boots, mid-step, facing -Z.
+pub fn explorer() -> Mesh {
+    // built facing +Z and turned at the end; the right hand is at -X here
+    let lamp = vec3(-EXPLORER_LAMP.x, EXPLORER_LAMP.y, -EXPLORER_LAMP.z);
+    let grip = lamp - vec3(0.0, -0.022, 0.155);
+    let mut p = standing(1.74, [6.0, 0.0, 0.0], 0.0, [grip - vec3(0.0, 0.0, 0.07), vec3(0.29, 0.83, -0.05)], 1.0, 1.04);
+    p.knee = [vec3(-0.10, 0.50, 0.14), vec3(0.11, 0.49, -0.01)];
+    p.ankle = [vec3(-0.10, 0.095, 0.27), vec3(0.11, 0.16, -0.31)];
+    p.toe = [vec3(-0.1, 0.05, 1.0), vec3(0.12, -0.62, 0.8)];
+    p.qc = turn(8.0, 0.0, 0.0);
+    let mut m = Mesh::new();
+    let folds = |p: Vec3, f: Vec3, a: f32| a * (ridge(p * f) - 0.45);
+
+    // jacket: boxy body, skirt below the waist, sleeves, hood up
+    let mut j = Solid::default();
+    let (n, c) = (p.neck, p.chest);
+    j.egg(c + vec3(0.0, 0.03, 0.0), p.qc, vec3(0.215, 0.25, 0.155), 0.0);
+    j.limb(p.shoulder[0] + vec3(0.02, -0.01, 0.0), p.shoulder[1] + vec3(-0.02, -0.01, 0.0), 0.076, 0.076, 0.07);
+    j.slab(vec3(0.0, 0.94, 0.0), Quat::IDENTITY, vec3(0.205, 0.20, 0.145), 0.13, 0.10);
+    j.slab(vec3(0.0, 0.775, 0.005), Quat::IDENTITY, vec3(0.222, 0.06, 0.165), 0.055, 0.08);
+    for k in 0..2 {
+        j.limb(p.shoulder[k], p.elbow[k], 0.078, 0.066, 0.05);
+        j.limb(p.elbow[k], p.hand[k], 0.067, 0.052, 0.03);
+    }
+    let q = p.qh;
+    let h = p.head;
+    j.egg(h + q * vec3(0.0, 0.015, -0.022), q, vec3(0.122, 0.148, 0.148), 0.03);
+    j.egg(h + q * vec3(0.0, 0.10, -0.10), q, vec3(0.05, 0.055, 0.07), 0.07);
+    j.limb(n + vec3(0.0, -0.03, -0.02), h + q * vec3(0.0, -0.06, -0.02), 0.115, 0.108, 0.05);
+    j.1.push(Shape::Egg { c: h + q * vec3(0.0, -0.005, 0.12), q: q.inverse(), r: vec3(0.088, 0.115, 0.13) });
+    let (e0, e1) = (p.elbow[0], p.elbow[1]);
+    let jacket = j.mesh(0.0105, M::Leather, |x| {
+        let bent = (-(x.distance(e0).min(x.distance(e1)) / 0.13).powi(2)).exp();
+        let hem = smoothstep(0.80, 0.72, x.y) * smoothstep(0.3, 0.18, x.x.abs());
+        folds(x, vec3(7.0, 5.0, 7.0), 0.022) + folds(x + 3.0, vec3(9.0, 26.0, 9.0), 0.010 + 0.016 * bent) + folds(x, vec3(16.0, 1.5, 16.0), 0.014 * hem) + folds(x, vec3(30.0, 30.0, 30.0), 0.003)
+    });
+    m.add(&jacket, Affine3A::IDENTITY);
+    m.add(&{
+        let mut s = Solid::default();
+        head(&mut s, h - q * vec3(0.0, 0.0, 0.012), q);
+        s.mesh(0.014, M::ClothDark, |_| 0.0)
+    }, Affine3A::IDENTITY);
+
+    // trousers, soaked and bagging at the knee and over the boots
+    let mut t = Solid::default();
+    t.egg(p.pelvis - vec3(0.0, 0.05, 0.0), Quat::IDENTITY, vec3(0.175, 0.13, 0.135), 0.0);
+    for k in 0..2 {
+        let hip = p.pelvis + vec3(if k == 0 { -0.092 } else { 0.092 }, -0.03, 0.0);
+        t.limb(hip, p.knee[k], 0.098, 0.074, 0.05);
+        t.limb(p.knee[k], p.ankle[k] + (p.knee[k] - p.ankle[k]) * 0.22, 0.073, 0.068, 0.03);
+    }
+    let (k0, k1) = (p.knee[0], p.knee[1]);
+    m.add(&t.mesh(0.011, M::ClothDark, |x| {
+        let bent = (-(x.distance(k0).min(x.distance(k1)) / 0.15).powi(2)).exp();
+        folds(x, vec3(9.0, 6.0, 9.0), 0.012) + folds(x, vec3(10.0, 34.0, 10.0), 0.007 + 0.010 * bent + 0.012 * smoothstep(0.38, 0.2, x.y))
+    }), Affine3A::IDENTITY);
+
+    // boots: shaft, upper, toe, lugged sole
+    for k in 0..2 {
+        let a = p.ankle[k];
+        let f = p.toe[k].normalize_or(Vec3::Z);
+        let shin = (p.knee[k] - a).normalize_or(Vec3::Y);
+        let up = (shin - f * shin.dot(f)).normalize_or(Vec3::Y);
+        let rot = Quat::from_mat3(&Mat3::from_cols(up.cross(f), up, f));
+        let at = |x: f32, y: f32, z: f32| a + rot * vec3(x, y, z);
+        let mut b = Solid::default();
+        b.limb(at(0.0, 0.02, -0.02), a + shin * 0.17, 0.052, 0.058, 0.0);
+        b.limb(at(0.0, -0.035, -0.035), at(0.0, -0.02, 0.08), 0.046, 0.046, 0.03);
+        b.limb(at(0.0, -0.042, 0.09), at(0.0, -0.048, 0.165), 0.050, 0.041, 0.02);
+        b.slab(at(0.0, -0.082, 0.052), rot, vec3(0.052, 0.013, 0.150), 0.010, 0.004);
+        b.1.push(Shape::Slab { c: at(0.0, -0.095, 0.035), q: rot.inverse(), h: vec3(0.08, 0.012, 0.016), r: 0.002 });
+        m.add(&b.mesh(0.0095, M::Rubber, |x| folds(x, vec3(30.0, 30.0, 30.0), 0.004)), Affine3A::IDENTITY);
+        for i in 0..5 {
+            let (y, z) = (0.055 - 0.02 * i as f32, 0.036 + 0.012 * i as f32);
+            m.tube(&[at(-0.024, y, z), at(0.0, y + 0.003, z + 0.008), at(0.024, y, z)], 0.0028, 5, M::Mattress);
+        }
+    }
+
+    // pack: main bag, lid, pocket, side pouches, bedroll on straps
+    let back = p.qc;
+    let pc = c + back * vec3(0.0, -0.03, -0.245);
+    let at = |x: f32, y: f32, z: f32| pc + back * vec3(x, y, z);
+    let mut b = Solid::default();
+    b.slab(at(0.0, -0.02, 0.0), back, vec3(0.155, 0.225, 0.098), 0.055, 0.0);
+    b.slab(at(0.0, 0.215, -0.004), back, vec3(0.160, 0.052, 0.112), 0.045, 0.012);
+    b.slab(at(0.0, -0.095, -0.105), back, vec3(0.115, 0.115, 0.042), 0.034, 0.012);
+    for x in [-1.0, 1.0] {
+        b.slab(at(x * 0.168, -0.12, 0.005), back, vec3(0.036, 0.098, 0.062), 0.032, 0.010);
+    }
+    m.add(&b.mesh(0.0100, M::Leaf, |x| folds(x, vec3(8.0, 11.0, 8.0), 0.020) + folds(x, vec3(22.0, 22.0, 22.0), 0.006)), Affine3A::IDENTITY);
+    let mut roll = Solid::default();
+    roll.limb(at(-0.20, -0.305, -0.005), at(0.20, -0.300, -0.005), 0.066, 0.063, 0.0);
+    m.add(&roll.mesh(0.011, M::ClothDark, |x| folds(x, vec3(40.0, 12.0, 12.0), 0.008)), Affine3A::IDENTITY);
+    for x in [-0.10f32, 0.10] {
+        // straps over the lid, down the front and round the roll
+        m.add(&strap(&curve(&[at(x, 0.10, 0.09), at(x, 0.262, 0.05), at(x, 0.262, -0.07), at(x, 0.19, -0.128), at(x, 0.05, -0.118), at(x, 0.02, -0.112)], 6), back * Vec3::X, 0.024), Affine3A::IDENTITY);
+        let ring: Vec<Vec3> = (0..=20).map(|i| { let a = i as f32 / 20.0 * std::f32::consts::TAU; at(x * 1.15, -0.303 + 0.072 * a.sin(), -0.005 + 0.072 * a.cos()) }).collect();
+        m.add(&strap(&ring, back * Vec3::X, 0.022), Affine3A::IDENTITY);
+        m.bevel_box(Vec3::splat(-0.5) * vec3(0.030, 0.024, 0.008), Vec3::splat(0.5) * vec3(0.030, 0.024, 0.008), 0.002, M::Steel);
+        let n = m.v.len();
+        let start = n - 6 * 36;
+        m.v[start..].iter_mut().for_each(|v| (v.p, v.n) = (at(x, 0.075, -0.124) + back * v.p, back * v.n));
+        // shoulder straps
+        let s = if x < 0.0 { -1.0 } else { 1.0 };
+        let sh = if s < 0.0 { p.shoulder[0] } else { p.shoulder[1] };
+        let over = sh.lerp(n_mid(&p), 0.42);
+        m.add(&strap(&curve(&[at(s * 0.07, 0.17, 0.09), over + vec3(0.0, 0.083, -0.03), over + vec3(0.0, 0.055, 0.085), over + vec3(s * 0.03, -0.12, 0.165), over + vec3(s * 0.085, -0.26, 0.09), at(s * 0.13, -0.16, 0.08)], 8), Vec3::X, 0.045), Affine3A::IDENTITY);
+    }
+
+    // hands in gloves, and the torch
+    let fwd = vec3(0.0, -0.05, 1.0).normalize();
+    let body = |z: f32| lamp + fwd * z;
+    let mut g = Solid::default();
+    let w = p.hand[0];
+    g.limb(w - vec3(0.0, 0.0, 0.03), w + vec3(0.0, 0.0, 0.05), 0.034, 0.036, 0.0);
+    g.limb(body(-0.17) + vec3(0.02, -0.020, 0.0), body(-0.11) + vec3(0.02, -0.022, 0.0), 0.026, 0.024, 0.03);
+    g.limb(body(-0.17) + vec3(-0.022, 0.012, 0.0), body(-0.10) + vec3(-0.012, 0.022, 0.0), 0.022, 0.015, 0.03);
+    let l = p.hand[1];
+    let ld = (l - p.elbow[1]).normalize_or(Vec3::NEG_Y);
+    g.limb(l - ld * 0.03, l + ld * 0.075, 0.034, 0.036, 0.0);
+    g.limb(l + ld * 0.075, l + ld * 0.14 + vec3(-0.02, 0.0, 0.02), 0.032, 0.021, 0.02);
+    g.limb(l + ld * 0.02 + vec3(0.0, 0.0, 0.03), l + ld * 0.09 + vec3(-0.01, 0.0, 0.05), 0.016, 0.012, 0.015);
+    m.add(&g.mesh(0.0075, M::ClothDark, |x| folds(x, vec3(45.0, 45.0, 45.0), 0.003)), Affine3A::IDENTITY);
+    let mut tr = Mesh::new();
+    tr.lathe(&[(0.0, -0.215), (0.017, -0.215), (0.019, -0.212), (0.019, -0.075), (0.021, -0.070), (0.031, -0.042), (0.033, -0.036), (0.033, -0.002), (0.031, 0.0), (0.028, 0.0), (0.027, -0.006), (0.0, -0.007)], 24, M::Bakelite);
+    m.add(&tr, Affine3A::from_rotation_translation(Quat::from_rotation_arc(Vec3::Y, fwd), lamp));
+    m.transformed(Affine3A::from_rotation_y(std::f32::consts::PI))
+}
+fn n_mid(p: &Pose) -> Vec3 {
+    p.neck + p.qc * vec3(0.0, -0.075, 0.0)
+}
+/// Ridged 3D noise 0..1, for folds in modelled cloth.
+fn ridge(p: Vec3) -> f32 {
+    let v = |q: Vec3, s: u32| 1.0 - (2.0 * vnoise3(q, s) - 1.0).abs();
+    0.7 * v(p, 21) + 0.3 * v(p * 2.1, 22)
+}
+/// Flat webbing `w` wide along a line, with a little thickness.
+fn strap(line: &[Vec3], side: Vec3, w: f32) -> Mesh {
+    let mut m = Mesh::new();
+    let mut len = 0.0;
+    for (k, &p) in line.iter().enumerate() {
+        let d = line[(k + 1).min(line.len() - 1)] - line[k.saturating_sub(1)];
+        let s = (side - d * (side.dot(d) / d.length_squared().max(1e-9))).normalize_or(side);
+        let n = s.cross(d).normalize_or(Vec3::Y) * 0.0014;
+        len += if k > 0 { p.distance(line[k - 1]) } else { 0.0 };
+        for (x, y) in [(-0.5, -1.0), (0.5, -1.0), (0.5, 1.0), (-0.5, 1.0), (-0.5, -1.0)] {
+            m.vert(p + s * (x * w) + n * y, Vec3::ZERO, vec2(x * w + y * 0.001, len));
+        }
+        if k > 0 {
+            let b = m.v.len() as u32 - 10;
+            for i in 0..4 {
+                m.tri(b + i, b + i + 5, b + i + 6, M::Mattress);
+                m.tri(b + i, b + i + 6, b + i + 1, M::Mattress);
+            }
+        }
+    }
+    m.smooth(35.0);
+    m
+}
+
+// --------------------------------------------------------------------------------------- loose sheets
+
+/// Bed curtain made of a sheet: `w` metres wide, hung from hooks at height `h`, hem just off the floor.
+/// Faces +Z, centred on x. The rail is not included.
+pub fn hanging_sheet(w: f32, h: f32, seed: u32) -> Mesh {
+    let mut r = Rng::new(seed ^ 0x4a6);
+    let full = w * r.range(1.32, 1.5);
+    let len = h - 0.03;
+    let nu = ((full / 0.046) as usize).clamp(12, 90) + 1;
+    let nv = ((len / 0.046) as usize).clamp(12, 80) + 1;
+    let hooks = ((full / 0.19).round() as usize).max(3);
+    // hooks are bunched unevenly along the rail
+    let mut at: Vec<f32> = vec![0.0];
+    for _ in 0..hooks {
+        let step = r.range(0.55, 1.45);
+        at.push(at.last().copied().unwrap_or(0.0) + step);
+    }
+    let total = at.last().copied().unwrap_or(1.0);
+    let rail = |u: f32| {
+        let x = (u / full + 0.5) * hooks as f32;
+        let i = (x as usize).min(hooks - 1);
+        lerp(at[i], at[i + 1], x - i as f32) / total * w - w * 0.5
+    };
+    let mut c = Cloth::sheet(full, len, nu, nv, |p| {
+        let v = p.y / len + 0.5;
+        let f = ((p.x / full + 0.5) * hooks as f32).fract();
+        let side = if (((p.x / full + 0.5) * hooks as f32) as u32).is_multiple_of(2) { 1.0 } else { -1.0 };
+        let n = fbm2(p * 2.7 + 9.0, 0, 3, seed) - 0.5;
+        vec3(rail(p.x) + 0.05 * n * v, h - v * len, side * (f * std::f32::consts::PI).sin() * 0.055 + 0.09 * n * v)
+    });
+    let pin = |c: &mut Cloth| {
+        let nu = c.nu;
+        for k in 0..c.p.len() {
+            c.w[k] = lerp(0.2, 1.0, (k / nu) as f32 / c.nv as f32);
+        }
+        for i in 0..=hooks {
+            c.w[(i * (nu - 1) + hooks / 2) / hooks] = 0.0;
+        }
+    };
+    pin(&mut c);
+    let mut e = World { bend: 2.2e-4, ..World::default() };
+    c.run(1.5, 1.0 / 400.0, &e, (0.5, 4.0), |_, _| ());
+    c.iron();
+    c = c.refined(2);
+    // the hem has shrunk in the wash and one edge hangs a little lower
+    pin(&mut c);
+    e.bend = 1.1e-4;
+    c.run(0.5, 1.0 / 600.0, &e, (2.0, 14.0), |_, _| ());
+    c.iron();
+    let mut m = tailor(&c, Finish { m: M::Sheet, cell: 0.021, hem: [true; 4], creases: 1.0, seed }, None);
+    // wire hooks through the hem
+    for i in 0..=hooks {
+        let p = Vec3::from(c.p[(i * (c.nu - 1) + hooks / 2) / hooks]);
+        let pts: Vec<Vec3> = (0..=14).map(|k| { let a = k as f32 / 14.0 * 5.4 - 0.9; p + vec3(0.0, 0.006 + 0.016 * a.cos(), 0.016 * a.sin()) }).collect();
+        m.tube(&pts, 0.0014, 5, M::Steel);
+    }
+    m
+}
+
+/// The last shot: a clean sheet being pulled over a lens at the origin that looks up. The cloth lies near y = 0.25,
+/// 1.6 m wide (x), 2.4 m long; its leading edge is at z = lerp(-1.4, 1.4, k) and the rest trails towards -Z.
+pub fn sheet_over_lens(k: f32) -> Mesh {
+    const W: f32 = 1.6;
+    const L: f32 = 2.4;
+    let lead = lerp(-1.4, 1.4, k);
+    let (nu, nv) = (81usize, 121usize);
+    let f = |u: f32, v: f32| {
+        // v is the distance behind the leading edge; two hands hold the corners and the middle lags
+        let x = u / (W * 0.5);
+        let lag = 0.085 * (1.0 - x * x) * (-v / 0.55).exp();
+        let mut y = -0.030 * (1.0 - x * x) * (1.0 - (-v / 0.8).exp());
+        // tension creases fan out from the hands
+        for s in [-1.0f32, 1.0] {
+            let d = vec2(W * 0.5 - s * u, v + 0.03);
+            let a = d.y.atan2(d.x);
+            let r = d.length();
+            y += 0.011 * (a * 17.0 + 5.0 * vnoise2(vec2(a * 3.0, 0.7), 0, 5) + s).sin() * smoothstep(0.05, 0.3, r) * (-r / 0.62).exp();
+        }
+        // air under the cloth: slow billows that run back from the edge as it moves
+        let run = v * 2.6 + k * 7.0;
+        y += (0.030 * (vnoise2(vec2(u * 1.7 + 3.0, run), 0, 31) - 0.5) + 0.012 * (vnoise2(vec2(u * 4.6, run * 2.3), 0, 32) - 0.5)) * smoothstep(0.0, 0.5, v);
+        y += 0.004 * (ridge2(vec2(u * 5.0 + 0.3 * v, v * 1.6 + 4.0), 0, 2, 33) - 0.4);
+        // laundry creases: folded in four, and in eight
+        for c in [-0.4f32, 0.0, 0.4] {
+            y += 0.0022 * (-(u - c).abs() / 0.010).exp() * if c == 0.0 { 1.0 } else { -1.0 };
+        }
+        for c in [0.6f32, 1.2, 1.8] {
+            y += 0.0022 * (-(v - c).abs() / 0.010).exp() * if c == 1.2 { -1.0 } else { 1.0 };
+        }
+        vec3(u, 0.25 + y, lead - v - lag)
+    };
+    let c = Cloth::sheet(W, L, nu, nv, |p| f(p.x, p.y + L * 0.5));
+    tailor(&c, Finish { m: M::CleanSheet, cell: 0.0125, hem: [true; 4], creases: 0.0, seed: 90 }, None)
+}
+
 /// Name -> builder, for the preview tool.
 pub const LIST: &[(&str, fn() -> Mesh)] = &[
     ("sheeted_sitting0", || sheeted_sitting(0)),
@@ -1101,10 +1729,22 @@ pub const LIST: &[(&str, fn() -> Mesh)] = &[
     ("sheeted_sitting3", || sheeted_sitting(3)),
     ("sheeted_sitting4", || sheeted_sitting(4)),
     ("sheeted_sitting5", || sheeted_sitting(5)),
+    ("sheeted_sitting_close", || sheeted_sitting_lod(0, 0)),
+    ("sheeted_sitting_far", || sheeted_sitting_lod(0, 2)),
     ("sheeted_standing0", || sheeted_standing(0)),
     ("sheeted_standing1", || sheeted_standing(1)),
     ("sheeted_standing2", || sheeted_standing(2)),
     ("sheeted_standing3", || sheeted_standing(3)),
+    ("sheeted_lying", sheeted_lying),
+    ("sheet_flat", sheet_flat),
+    ("sheeted_hanging", sheeted_hanging),
+    ("tall_figure0", || tall_figure(0)),
+    ("tall_figure1", || tall_figure(1)),
+    ("tall_figure2", || tall_figure(2)),
+    ("explorer", explorer),
+    ("hanging_sheet", || hanging_sheet(1.9, 2.1, 1)),
+    ("hanging_sheet2", || hanging_sheet(1.4, 2.0, 2)),
+    ("sheet_over_lens", || sheet_over_lens(0.6)),
 ];
 
 #[cfg(test)]
