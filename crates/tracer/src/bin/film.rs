@@ -24,6 +24,7 @@ film still  t=30 out=out/still.png            one finished 1920x1080 frame
 film tv     t=30 snow=0.1 out=out/tv.png      what the CRT would show, seen by the shot's own camera
 film sheet  n=24 out=out/sheet.png            contact sheet; from= to= w= h= spp= cols=
 film mux    dir=out/segments wav=out/film.wav out=out/the-quiet-ward.mp4      wav=none for silent, partial=1
+            joins without loss; crf=20 encodes again for a smaller file
 film cut    list=0-6,14-18.5,... wav=out/cut.wav out=out/teaser.mp4           list=@file also works
 film check  mode=still,walk,pan,whip,lamp,torch,move ref=96 out=out/check     measures the temporal filter";
 
@@ -34,11 +35,11 @@ const MEMORY: u32 = 144;
 
 type Res<T> = Result<T, String>;
 
-/// key=value arguments.
+/// key=value arguments; the last one of a kind counts.
 struct Args(Vec<String>);
 impl Args {
     fn get(&self, k: &str) -> Option<&str> {
-        self.0.iter().find_map(|s| s.strip_prefix(k)?.strip_prefix('='))
+        self.0.iter().rev().find_map(|s| s.strip_prefix(k)?.strip_prefix('='))
     }
     fn num(&self, k: &str, d: f32) -> Res<f32> {
         self.get(k).map_or(Ok(d), |s| s.parse().map_err(|_| format!("{k}={s} is not a number")))
@@ -218,6 +219,16 @@ impl Reel {
 }
 const BT709: [&str; 8] = ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"];
 
+/// Remove what renderers that were killed left behind.
+fn sweep(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let pid = name.strip_suffix(".part.mp4").and_then(|s| s.rsplit_once('.')).map(|s| s.1.to_string());
+        if pid.is_some_and(|p| p.parse::<u32>().is_ok() && Path::new("/proc/self").exists() && !Path::new("/proc").join(p).exists()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
 fn seg_path(dir: &Path, k: u32) -> PathBuf {
     dir.join(format!("seg-{k:04}.mp4"))
 }
@@ -238,6 +249,7 @@ fn render_film(a: &Args) -> Res<()> {
     let dir = PathBuf::from(a.get("out").unwrap_or("out/segments"));
     let (crf, preset) = (a.get("crf").unwrap_or("14"), a.get("preset").unwrap_or("medium"));
     mkdir(&dir)?;
+    sweep(&dir);
     // a directory holds one version of the film
     let note = format!("{}x{} spp {} fog {} bounces {} to {ow}x{oh} crf {crf}\n", o.w, o.h, o.spp, o.fog, o.bounces);
     let force = a.num("force", 0.0)? > 0.0;
@@ -421,7 +433,12 @@ fn mux(a: &Args) -> Res<()> {
         c.args(["-i", w, "-map", "0:v", "-map", "1:a"]).args(AAC);
     }
     let secs = (n * SEG).min(total()) as f32 / FPS;
-    c.args(["-c:v", "copy", "-t", &secs.to_string(), "-movflags", "+faststart"]);
+    match a.get("crf") {
+        // grain is dear: a second pass over the joined film makes a file that is easier to send
+        Some(crf) => c.args(["-c:v", "libx264", "-profile:v", "high", "-preset", a.get("preset").unwrap_or("slow"), "-crf", crf, "-pix_fmt", "yuv420p", "-aq-mode", "3"]).args(BT709),
+        None => c.args(["-c:v", "copy"]),
+    };
+    c.args(["-t", &secs.to_string(), "-movflags", "+faststart"]);
     ffmpeg(&mut c, Path::new(a.get("out").unwrap_or("out/the-quiet-ward.mp4")))
 }
 

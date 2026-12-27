@@ -623,8 +623,9 @@ impl Air<'_> {
             }
         }
     }
-    /// Draw a particle that goes from `a` to `b` while the shutter is open.
-    fn streak(&mut self, a: Vec3, b: Vec3, size: f32, flux: Vec3) {
+    /// Draw a particle that goes from `a` to `b` while the shutter is open. `bead` 0..1 makes it glitter on the way,
+    /// as a falling drop does that changes shape.
+    fn streak(&mut self, a: Vec3, b: Vec3, size: f32, flux: Vec3, bead: f32) {
         let (Some((p, d, va)), Some((q, _, vb))) = (self.see(&self.i.frame.cam, a), self.see(&self.end, b)) else { return };
         if !(va || vb) || d < 0.1 {
             return;
@@ -636,7 +637,8 @@ impl Air<'_> {
         for s in 0..n {
             let t = (s as f32 + 0.5) / n as f32;
             if if t < 0.5 { va } else { vb } {
-                self.disc(p.lerp(q, t), r, flux / n as f32);
+                let k = if bead > 0.0 { 0.35 + 1.3 * (t * (5.0 + 6.0 * bead) + bead * 40.0).sin().powi(2) } else { 1.0 };
+                self.disc(p.lerp(q, t), r, flux * (k / n as f32));
             }
         }
     }
@@ -680,7 +682,7 @@ impl Air<'_> {
                         let area = PI * (size * fpx / d) * (size * fpx / d);
                         let fade = smoothstep(0.12, 0.5, d) * (1.0 - smoothstep(REACH * 0.7, REACH, d));
                         let flux = Torch::COLOR * (e * area * turn * fade * self.k * 4.0);
-                        self.streak(p, at(t + dt), size, flux);
+                        self.streak(p, at(t + dt), size, flux, 0.0);
                     }
                 }
             }
@@ -689,10 +691,10 @@ impl Air<'_> {
 
     /// Rain: each column of air drops its beads at 7 m/s; every fall lands somewhere else.
     fn rain(&mut self) {
-        const CELL: f32 = 0.24;
+        const CELL: f32 = 0.16;
         const SPEED: f32 = 7.2;
-        const GAP: f32 = 1.7;
-        const REACH: f32 = 7.0;
+        const GAP: f32 = 0.9;
+        const REACH: f32 = 8.0;
         let (cam, t) = (self.i.frame.cam, self.i.frame.time);
         let dt = self.p.shutter / world::film::FPS;
         let wind = vec3(0.55 + 0.25 * wobble(t * 0.5, 41), -SPEED, 0.2 + 0.2 * wobble(t * 0.4, 42));
@@ -722,11 +724,16 @@ impl Air<'_> {
                     if d < 0.35 || d > REACH || (p - cam.pos).dot(cam.fwd()) < 0.0 {
                         continue;
                     }
-                    let size = 0.0007 * r.range(0.6, 1.5);
+                    // many fine drops, a few heavy ones
+                    let size = 0.00055 * (r.gauss() * 0.4).exp();
                     let area = PI * (size * fpx / d) * (size * fpx / d);
                     let fade = smoothstep(0.35, 0.9, d) * (1.0 - smoothstep(REACH * 0.7, REACH, d));
-                    let light = Torch::COLOR * (self.lit(p) * 0.55) + sky * 0.8;
-                    self.streak(p, p + wind * dt, size * 0.5, light * (area * fade * self.k * r.range(0.5, 1.6)));
+                    // a drop is a lens: it sends the torch back far better than a white speck would
+                    let light = Torch::COLOR * (self.lit(p) * 1.5) + sky * 0.8;
+                    let flux = light * (area * fade * self.k * r.range(0.5, 1.6));
+                    if flux.max_element() > 0.004 {
+                        self.streak(p, p + wind * dt, size * 0.5, flux, r.range(0.05, 1.0));
+                    }
                 }
             }
         }
