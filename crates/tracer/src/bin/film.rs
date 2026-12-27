@@ -445,7 +445,8 @@ fn wav<'a>(a: &'a Args, default: &'a str) -> Res<Option<&'a str>> {
         p => Err(format!("no sound at {p}; make it first, or say wav=none")),
     }
 }
-const AAC: [&str; 6] = ["-c:a", "aac", "-b:a", "192k", "-ar", "48000"];
+/// The encoder overshoots on loud noise, so leave it room: a crackle would spoil the scares.
+const AAC: [&str; 8] = ["-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-af", "alimiter=limit=0.708:level=disabled:attack=3:release=80"];
 
 fn mux(a: &Args) -> Res<()> {
     let dir = PathBuf::from(a.get("dir").unwrap_or("out/segments"));
