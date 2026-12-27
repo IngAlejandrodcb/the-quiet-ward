@@ -235,13 +235,14 @@ struct Cloth {
     links: Vec<(u32, u32, f32)>,
     bends: Vec<(u32, u32, f32)>,
     bend: f32,
+    hem: Vec<bool>,
     /// Solver sweeps per step: 3 for loose linen, more for stretched canvas.
     sweeps: u32,
 }
 impl Cloth {
     /// Sheet of `size` metres in `n` cells; `lay` maps the flat pattern (origin at the centre) to a start pose.
     fn sheet(size: Vec2, n: (u32, u32), lay: impl Fn(Vec2) -> Vec3) -> Cloth {
-        let mut c = Cloth { p: vec![], v: vec![], w: vec![], uv: vec![], t: vec![], links: vec![], bends: vec![], bend: 0.05, sweeps: 3 };
+        let mut c = Cloth { p: vec![], v: vec![], w: vec![], uv: vec![], t: vec![], links: vec![], bends: vec![], bend: 0.05, hem: vec![], sweeps: 3 };
         for j in 0..=n.1 {
             for i in 0..=n.0 {
                 let q = (vec2(i as f32 / n.0 as f32, j as f32 / n.1 as f32) - 0.5) * size;
@@ -285,13 +286,19 @@ impl Cloth {
             for k in 0..3 {
                 let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
                 let e = (a.min(b), a.max(b));
-                if let Some(&d) = far.get(&e) {
+                if let Some(d) = far.remove(&e) {
                     self.bends.push((c, d, self.uv[c as usize].distance_squared(self.uv[d as usize]).max(1e-6)));
                 } else {
                     far.insert(e, c);
                     self.links.push((a, b, self.uv[a as usize].distance_squared(self.uv[b as usize])));
                 }
             }
+        }
+        // edges met only once are the hem
+        self.hem = vec![false; self.p.len()];
+        for (a, b) in far.into_keys() {
+            self.hem[a as usize] = true;
+            self.hem[b as usize] = true;
         }
         self.bend = bend;
         self.v = vec![Vec3A::ZERO; self.p.len()];
@@ -375,6 +382,23 @@ impl Cloth {
             }
         }
         self.p.iter_mut().zip(&p).for_each(|(a, b)| *a = (*b).into());
+    }
+    /// Iron out single-cell spikes: `k` light averaging passes.
+    fn iron(&mut self, k: u32) {
+        for _ in 0..k {
+            let mut sum = vec![(Vec3::ZERO, 0.0f32); self.p.len()];
+            for &(a, b, r2) in &self.links {
+                for (i, j) in [(a, b), (b, a)] {
+                    let s = &mut sum[i as usize];
+                    *s = (s.0 + self.p[j as usize] / r2, s.1 + 1.0 / r2);
+                }
+            }
+            for (i, (s, n)) in sum.into_iter().enumerate() {
+                if !self.hem[i] {
+                    self.p[i] = self.p[i].lerp(s / n, 0.4);
+                }
+            }
+        }
     }
     /// Pairs of points of different layers that could come closer than `gap` within the next few steps.
     fn near(&self, p: &[Vec3A], gap: f32) -> Vec<(u32, u32)> {
@@ -625,7 +649,7 @@ fn bowl(r: f32, h: f32, kidney: f32) -> Mesh {
     if kidney > 0.0 {
         m.deform(|p| {
             let z = p.z * 1.75;
-            vec3(p.x * 0.8 + kidney * z * z * 7.0, p.y, z)
+            vec3(p.x * 0.8 * (1.0 + 0.4 * (p.z / r).powi(2)) + kidney * z * z * 7.0, p.y, z)
         });
     }
     m
@@ -925,14 +949,22 @@ pub fn bedding(variant: u32) -> Mesh {
         _ => (vec3(0.01, 0.66, -0.70), vec3(0.0, -4.0, 0.0)),
     };
     let x = posed(pos, deg);
-    let mut p = Cloth::pillow(vec2(0.68, 0.44), (40, 27), x).sew(0.06);
+    // the case is cut a little too big for the feathers, so it creases as it fills
+    let mut p = Cloth::pillow(vec2(0.72, 0.47), (52, 34), x * Affine3A::from_scale(vec3(0.91, 1.0, 0.89))).sew(0.018);
     let head = x.transform_point3(vec3(0.03, 0.125, 0.02));
-    p.run(260, 9.8, 26.0, 0.0, |p| {
+    p.run(240, 9.8, 17.0, 0.0, |p| {
         let d = (p - head) / vec3(0.115, 0.095, 0.10);
         let l = d.length();
         lie(if l < 1.0 { head + d / l.max(1e-4) * vec3(0.115, 0.095, 0.10) } else { p }, 0.004)
     });
-    m.add(&p.skin(M::Sheet), Affine3A::IDENTITY);
+    let mut skin = p.skin(M::Sheet);
+    for v in &mut skin.v {
+        // clumped feathers
+        let q = x.inverse().transform_point3(v.p);
+        v.p += v.n * (0.016 * (fbm3(q * 11.0, 2, seed) - 0.5) + 0.004 * (ridge2(vec2(q.x * 9.0 + q.z * 5.0, q.z * 14.0), 0, 2, seed) - 0.5));
+    }
+    skin.smooth(75.0);
+    m.add(&skin, Affine3A::IDENTITY);
     if k == 3 {
         return m;
     }
@@ -963,6 +995,7 @@ pub fn bedding(variant: u32) -> Mesh {
     })
     .sew(0.035);
     c.run(if k == 2 { 420 } else { 300 }, 9.8, 0.0, 0.015, |p| lie(p, 0.004));
+    c.iron(2);
     m.add(&c.mesh(0.0016, M::Sheet), Affine3A::IDENTITY);
     m
 }
@@ -1428,12 +1461,14 @@ pub fn tub_canvas() -> Mesh {
     let (seg, rings) = (108u32, 34u32);
     let lip = tub_round(seg);
     let angle = |i: u32| lip[(i % seg) as usize].0;
-    let mut c = Cloth { p: vec![], v: vec![], w: vec![], uv: vec![], t: vec![], links: vec![], bends: vec![], bend: 0.05, sweeps: 18 };
+    let mut c = Cloth { p: vec![], v: vec![], w: vec![], uv: vec![], t: vec![], links: vec![], bends: vec![], bend: 0.05, hem: vec![], sweeps: 18 };
     for r in 0..=rings {
-        let k = (r as f32 / rings as f32).powf(1.15);
+        // wide rings over the span, then 1 cm ones that can follow the roll
+        let k = (r as f32 / (rings - 13) as f32).min(1.0).powf(1.1);
+        let grow = -0.020 + 0.132 * r.saturating_sub(rings - 13) as f32 / 13.0;
         for i in 0..seg {
             let a = angle(i);
-            let o = rim(a, 0.112);
+            let o = rim(a, grow);
             let q = (hole + vec2(a.cos(), a.sin()) * hr).lerp(vec2(o.x, o.z), k);
             let (d, n) = tub_off(q);
             let down = (d - 0.052).max(0.0);
@@ -1614,7 +1649,7 @@ pub fn instrument_trolley() -> Mesh {
     // top: big bowl, stained cloth under an instrument tray, bottles, kidney dish
     let y = 0.8145;
     m.add(&bowl(0.105, 0.062, 0.0), at(-0.165, y, -0.075));
-    m.add(&bowl(0.075, 0.034, 0.55), posed(vec3(-0.185, y, 0.115), vec3(0.0, 65.0, 0.0)));
+    m.add(&bowl(0.056, 0.036, 0.5), posed(vec3(-0.170, y, 0.125), vec3(0.0, 74.0, 0.0)));
     for (x, z, r, h, g) in [(0.03, -0.140, 0.032, 0.165, M::Bakelite), (0.105, -0.150, 0.026, 0.125, M::Glass), (0.165, -0.135, 0.030, 0.150, M::Bakelite), (0.225, -0.155, 0.021, 0.100, M::Glass)] {
         m.add(&bottle(r, h, g, M::Rubber), at_yaw(x, y, z, x * 9.0));
     }
