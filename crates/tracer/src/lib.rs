@@ -4,4 +4,5 @@ pub mod denoise;
 pub mod post;
 pub mod render;
 pub mod shade;
+pub mod temporal;
 pub use render::{Buffers, Opts, Tracer, render};
