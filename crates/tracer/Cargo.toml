@@ -10,3 +10,4 @@ rayon.workspace = true
 image.workspace = true
 libloading.workspace = true
 bytemuck.workspace = true
+ab_glyph = "0.2"

@@ -23,7 +23,12 @@ impl Denoiser {
             let lib = Library::new(dir.join("libOpenImageDenoise.so.2")).map_err(|e| eprintln!("no denoiser: {e}")).ok()?;
             let new: Symbol<unsafe extern "C" fn(c_int) -> P> = lib.get(b"oidnNewDevice").ok()?;
             let commit: Symbol<unsafe extern "C" fn(P)> = lib.get(b"oidnCommitDevice").ok()?;
+            let int: Symbol<unsafe extern "C" fn(P, *const c_char, c_int)> = lib.get(b"oidnSetDeviceInt").ok()?;
+            let flag: Symbol<unsafe extern "C" fn(P, *const c_char, bool)> = lib.get(b"oidnSetDeviceBool").ok()?;
             let dev = new(1); // CPU
+            // as many threads as the renderer, free to move: the machine may be shared
+            int(dev, c"numThreads".as_ptr(), rayon::current_num_threads() as c_int);
+            flag(dev, c"setAffinity".as_ptr(), false);
             commit(dev);
             let d = Denoiser { lib, dev, filter: std::ptr::null_mut(), size: (0, 0) };
             d.check()?;
@@ -41,8 +46,8 @@ impl Denoiser {
         }
         Some(())
     }
-    /// Denoise `b.color` in place.
-    pub fn run(&mut self, b: &mut Buffers) -> Option<()> {
+    /// Denoise `b.color` in place and give back the noisy original.
+    pub fn run(&mut self, b: &mut Buffers) -> Option<Vec<Vec3>> {
         let out = vec![Vec3::ZERO; b.w * b.h];
         unsafe {
             let new: Symbol<unsafe extern "C" fn(P, *const c_char) -> P> = self.lib.get(b"oidnNewFilter").ok()?;
@@ -64,7 +69,6 @@ impl Denoiser {
             exec(self.filter);
         }
         self.check()?;
-        b.color = out;
-        Some(())
+        Some(std::mem::replace(&mut b.color, out))
     }
 }
