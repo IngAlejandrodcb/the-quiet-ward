@@ -1431,10 +1431,19 @@ pub fn radiator(sections: u32) -> Mesh {
     m
 }
 
+/// Cut long straights into spans of at most `step`, so a run can be warped (the `twist` set).
+fn split(pts: &[Vec3], step: f32) -> Vec<Vec3> {
+    let spans = pts.windows(2).flat_map(|w| {
+        let n = (w[0].distance(w[1]) / step).ceil().max(1.0) as usize;
+        (0..n).map(move |i| w[0].lerp(w[1], i as f32 / n as f32))
+    });
+    spans.chain(pts.last().copied()).collect()
+}
+
 /// Pipe of radius `r` along `pts` with rounded bends and a socket at both ends of every straight.
 pub fn pipe(m: &mut Mesh, pts: &[Vec3], r: f32, mat: M) {
     let seg = if r > 0.03 { 18 } else { 12 };
-    m.tube(&bend(pts, r * 3.0, 6), r, seg, mat);
+    m.tube(&split(&bend(pts, r * 3.0, 6), 0.5), r, seg, mat);
     let sock = |m: &mut Mesh, p: Vec3, d: Vec3| {
         spin(m, on(p, d), &[(r, -0.001), (r * 1.22, 0.001), (r * 1.26, r * 0.35), (r * 1.17, r * 0.5), (r * 1.17, r * 1.7), (r * 1.26, r * 1.85), (r * 1.22, r * 2.2), (r, r * 2.25)], seg, mat);
     };
@@ -1521,7 +1530,7 @@ pub fn ceiling_pipes(len: f32) -> Mesh {
     let l = len * 0.5;
     let mut r = Rng::new((len * 100.0) as u32);
     let main = vec2(-0.105, -0.205);
-    m.tube(&[main.extend(-l), main.extend(l)], 0.030, 14, M::Rust);
+    m.tube(&split(&[main.extend(-l), main.extend(l)], 0.5), 0.030, 14, M::Rust);
     let g = -l + len * r.range(0.35, 0.6);
     m.add(&lagging(main, 0.057, -l, l, (g, g + r.range(0.22, 0.45)), 800 + len as u32), ID);
     let mut z = -l + 0.25;
