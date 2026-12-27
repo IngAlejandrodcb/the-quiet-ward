@@ -330,7 +330,7 @@ mod tests {
     fn pieces_are_the_whole() {
         let mut m = Mesh::new();
         for k in 0..40 {
-            m.bevel_box(vec3(k as f32 * 0.7, 0.0, -k as f32), vec3(k as f32 * 0.7 + 0.5, 1.0, 0.5 - k as f32), 0.05, M::ALL[k % 5]);
+            m.bevel_box(vec3(k as f32 * 0.7, 0.0, -(k as f32)), vec3(k as f32 * 0.7 + 0.5, 1.0, 0.5 - k as f32), 0.05, world::material::ALL[k % 5]);
         }
         let p = pieces(&m, &Affine3A::IDENTITY);
         assert!(p.len() > 5);
