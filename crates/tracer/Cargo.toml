@@ -1,0 +1,12 @@
+[package]
+name = "tracer"
+version.workspace = true
+rust-version.workspace = true
+edition.workspace = true
+[dependencies]
+world = { path = "../world" }
+glam.workspace = true
+rayon.workspace = true
+image.workspace = true
+libloading.workspace = true
+bytemuck.workspace = true
