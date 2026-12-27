@@ -15,6 +15,8 @@ pub struct Opts {
     pub spp: u32,
     /// Light bounces after the first hit.
     pub bounces: u32,
+    /// How many of the `spp` samples follow diffuse and dull reflections (0 = all). Direct light and mirrors always get all of them.
+    pub gi: u32,
     /// Fog samples per half-resolution pixel.
     pub fog: u32,
     /// Shutter as a fraction of the frame interval (0.5 = 180 degrees).
@@ -23,7 +25,7 @@ pub struct Opts {
 }
 impl Default for Opts {
     fn default() -> Self {
-        Opts { w: 960, h: 540, spp: 8, bounces: 2, fog: 6, shutter: 0.5, seed: 0 }
+        Opts { w: 960, h: 540, spp: 8, bounces: 2, gi: 0, fog: 6, shutter: 0.5, seed: 0 }
     }
 }
 
@@ -363,9 +365,12 @@ impl Ctx<'_> {
         (n + vec3(g.x, 0.0, g.y)).normalize()
     }
 
-    /// Radiance along a camera ray. Also returns guides: albedo, normal, distance.
-    fn path(&self, mut r: Ray, spread: f32, q: &mut Smp) -> (Vec3, Vec3, Vec3, f32) {
+    /// Radiance along a camera ray, what came by way of a dull surface apart from the rest (left out unless `gi`).
+    /// Also returns guides: albedo, normal, distance.
+    fn path(&self, mut r: Ray, spread: f32, gi: bool, q: &mut Smp) -> (Vec3, Vec3, Vec3, Vec3, f32) {
         let (mut l, mut th) = (Vec3::ZERO, Vec3::ONE);
+        // light gathered before the first dull bounce, once there has been one
+        let mut first = None;
         let (mut ga, mut gn, mut gd) = (Vec3::ONE, Vec3::ZERO, 1e4f32);
         let mut guide = true;
         let mut mask = vis::CAMERA;
@@ -485,6 +490,12 @@ impl Ctx<'_> {
                 let g = nl / (nl * (1.0 - k) + k);
                 th *= fr * (g / ps);
                 spec = s.rough < 0.3;
+                if !spec && first.is_none() {
+                    if !gi {
+                        break;
+                    }
+                    first = Some(std::mem::take(&mut l));
+                }
                 mask = if spec { vis::REFLECT } else { vis::GI };
                 pure &= spec;
                 mirrored |= pure;
@@ -498,6 +509,12 @@ impl Ctx<'_> {
                 }
                 th *= s.albedo * (1.0 - s.metal) * (Vec3::ONE - fr) / (1.0 - ps);
                 spec = false;
+                if first.is_none() {
+                    if !gi {
+                        break;
+                    }
+                    first = Some(std::mem::take(&mut l));
+                }
                 mask = if mirrored { vis::GI | vis::MIRROR_WORLD } else { vis::GI };
                 pure = false;
                 r = Ray { o: s.p + s.ng * 1e-3, d, tmin: 0.0, tmax: 1e5 };
@@ -514,7 +531,8 @@ impl Ctx<'_> {
         if !l.is_finite() {
             l = Vec3::ZERO;
         }
-        (l, ga.min(Vec3::ONE), gn, gd)
+        let (l, dull) = first.map_or((l, Vec3::ZERO), |f| (f, l));
+        (l, dull, ga.min(Vec3::ONE), gn, gd)
     }
 
     /// Single scattering along the view ray: equiangular samples towards the torch, uniform for room lights.
@@ -612,6 +630,8 @@ pub fn render(t: &Tracer, f: &Frame, next: Option<&Camera>, o: &Opts) -> Buffers
                 for x in tx * TILE..((tx + 1) * TILE).min(w) {
                     let px = hash((y * w + x) as u32 ^ hash(o.seed));
                     let (mut c, mut a, mut n, mut d) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO, 0.0);
+                    let gi = if o.gi == 0 { o.spp } else { o.gi.min(o.spp) };
+                    let more = o.spp as f32 / gi as f32;
                     for i in 0..o.spp {
                         let mut q = Smp { h: px, i, dim: 0 };
                         let (jx, jy) = q.two();
@@ -622,8 +642,8 @@ pub fn render(t: &Tracer, f: &Frame, next: Option<&Camera>, o: &Opts) -> Buffers
                             None => f.cam,
                         };
                         let r = cam_ray(&cam, w, h, x as f32 + jx, y as f32 + jy, lens);
-                        let (l, ga, gn, gd) = cx.path(r, spread, &mut q);
-                        c += l * (12.0 / lum(l).max(12.0));
+                        let (l, dull, ga, gn, gd) = cx.path(r, spread, i < gi, &mut q);
+                        c += l * (12.0 / lum(l).max(12.0)) + dull * (more * 6.0 / lum(dull).max(6.0));
                         a += ga;
                         n += gn;
                         d += gd;

@@ -101,12 +101,15 @@ pub fn build() -> Set {
 
     // what the water shows: the room lit, and company
     let mut f = Mesh::new();
-    let look_at = |x: f32, z: f32| (TUB.x - x).atan2(-5.9 - z);
-    for (i, (x, z)) in [(-0.98f32, -4.75f32), (-1.08, -5.55), (-1.05, -6.45), (-0.95, -7.25), (0.05, -7.55), (-0.15, -4.35), (1.12, -6.75)].into_iter().enumerate() {
-        let v = [0u32, 1, 2, 3, 0, 2, 1][i];
-        let mesh = cache::mesh(&format!("standing {v}"), || figures::sheeted_standing(v));
-        let q = Quat::from_rotation_y(look_at(x, z)) * Quat::from_rotation_x(0.13 + 0.02 * (i % 3) as f32);
-        f.add(&mesh, Affine3A::from_rotation_translation(q, vec3(x, 0.0, z)));
+    // bent over the far side so that the water, seen from this side, holds their heads
+    let look_at = |x: f32, z: f32| (TUB.x + 0.1 - x).atan2(-5.95 - z);
+    for (x, z, tall, v, k, lean) in [
+        (-1.46f32, -5.30f32, true, 0u32, 0.80f32, 0.36f32), (-1.52, -6.02, true, 2, 0.84, 0.26), (-1.44, -6.74, true, 0, 0.78, 0.38),
+        (-1.75, -4.62, false, 3, 0.98, 0.24), (-1.80, -7.35, false, 1, 0.98, 0.22), (-0.45, -7.95, false, 2, 1.0, 0.22), (0.95, -7.70, false, 0, 1.0, 0.2),
+    ] {
+        let mesh = if tall { cache::mesh(&format!("tall {v}"), || figures::tall_figure(v)) } else { cache::mesh(&format!("standing {v}"), || figures::sheeted_standing(v)) };
+        let q = Quat::from_rotation_y(look_at(x, z)) * Quat::from_rotation_x(lean);
+        f.add(&mesh, Affine3A::from_scale_rotation_translation(Vec3::splat(k), q, vec3(x, 0.0, z)));
     }
     let id = s.mesh(f);
     s.actor("mirror_figures", id, Affine3A::IDENTITY).vis = vis::MIRROR_ONLY;

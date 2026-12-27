@@ -17,7 +17,7 @@ use world::*;
 
 const USAGE: &str = "\
 film render from=0 to=180 w=1280 h=720 spp=8 jobs=<threads> out=out/segments
-            also fog= bounces= warm=8 crf=14 preset=medium part=1/2 force=1
+            also gi=1 (samples that follow bounced light, 0 = all) fog= bounces= warm=8 crf=14 preset=medium part=1/2 force=1
             whole 2 s segments; finished ones are skipped, so run it again to resume
 film still  t=30 out=out/still.png            one finished 1920x1080 frame
             try things on it: glitch= fade= white= text=... exposure= rain= dust= torch=
@@ -46,7 +46,7 @@ impl Args {
     }
     fn opts(&self, w: f32, h: f32, spp: f32) -> Res<Opts> {
         let d = Opts::default();
-        let o = Opts { w: self.num("w", w)? as usize, h: self.num("h", h)? as usize, spp: self.num("spp", spp)? as u32, bounces: self.num("bounces", d.bounces as f32)? as u32, fog: self.num("fog", d.fog as f32)? as u32, ..d };
+        let o = Opts { w: self.num("w", w)? as usize, h: self.num("h", h)? as usize, spp: self.num("spp", spp)? as u32, bounces: self.num("bounces", d.bounces as f32)? as u32, gi: self.num("gi", 1.0)? as u32, fog: self.num("fog", d.fog as f32)? as u32, ..d };
         if o.w < 16 || o.h < 16 || o.spp == 0 { Err("w, h or spp is too small".into()) } else { Ok(o) }
     }
 }
@@ -56,6 +56,14 @@ fn total() -> u32 {
 }
 fn shot(n: u32) -> Shot {
     film::at(n as f32 / FPS)
+}
+/// `FILM_TIMES=1` prints what each step of a frame costs.
+fn lap(t: &mut Instant, what: &str) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if *ON.get_or_init(|| std::env::var_os("FILM_TIMES").is_some()) {
+        eprintln!("  {what:9} {:7.0} ms", t.elapsed().as_secs_f32() * 1e3);
+    }
+    *t = Instant::now();
 }
 /// First frame of the shot that `n` belongs to, looking back at most `max` frames.
 fn shot_start(n: u32, max: u32) -> u32 {
@@ -107,7 +115,7 @@ impl Stage {
         let start = shot_start(n, MEMORY);
         let mut meter = |eye: &mut Eye, k: u32, f: &Frame, dt: f32| {
             tr.pose(f);
-            let o = Opts { w: 120, h: 68, spp: 3, fog: 2, bounces: 1, shutter: 0.0, seed: k };
+            let o = Opts { w: 120, h: 68, spp: 3, gi: 0, fog: 2, bounces: 1, shutter: 0.0, seed: k };
             eye.step(name, post::meter(&post::composite(&render(tr, f, None, &o)), o.w, o.h), dt)
         };
         if self.metered.is_none_or(|m| m + 1 != n || start == n) {
@@ -126,8 +134,11 @@ impl Stage {
             self.metered = None;
             return Take { index: n, shot: s, next: None, env: Env::default(), ev: 1.0, buf: None };
         }
+        let mut clock = Instant::now();
         self.load(s.set);
+        lap(&mut clock, "load");
         let ev = self.expose(n, &s);
+        lap(&mut clock, "meter");
         // the camera a frame later, for motion blur; at the end of a shot, where it was heading
         let same = |k: u32| Some(shot(k)).filter(|q| q.cut == s.cut && q.set == s.set).map(|q| q.frame.cam);
         let next = (n + 1 < total()).then(|| same(n + 1)).flatten().or_else(|| n.checked_sub(1).and_then(same).map(|p| p.lerp(&s.frame.cam, 2.0)));
@@ -151,8 +162,11 @@ impl Stage {
             let snow = if px.is_empty() { 1.0 } else { s.snow }.max(s.look.glitch * 0.8);
             tr.screen = Some(post::crt(&px, w, h, n as f32 / FPS, snow));
         }
+        lap(&mut clock, "monitor");
         tr.pose(&s.frame);
+        lap(&mut clock, "pose");
         let b = render(tr, &s.frame, next.as_ref(), &Opts { seed, ..self.opts });
+        lap(&mut clock, "trace");
         Take { index: n, env: tr.set.env, shot: s, next, ev, buf: Some(b) }
     }
 }
@@ -175,12 +189,17 @@ impl Lab {
             self.tm.reset();
             self.set = shot.set;
         }
+        let mut clock = Instant::now();
         if let Some(b) = &mut buf {
             if let Some(raw) = self.dn.as_mut().and_then(|d| d.run(b)) {
+                lap(&mut clock, "denoise");
                 self.tm.run(&raw, b, View::new(&shot.frame, next.as_ref(), self.post.shutter, shot.cut));
             }
         }
-        keep.then(|| self.post.frame(buf.as_ref(), &Info { frame: &shot.frame, next: next.as_ref(), env: &env, look: &shot.look, ev, index }))
+        lap(&mut clock, "steady");
+        let px = keep.then(|| self.post.frame(buf.as_ref(), &Info { frame: &shot.frame, next: next.as_ref(), env: &env, look: &shot.look, ev, index }));
+        lap(&mut clock, "finish");
+        px
     }
 }
 
@@ -251,7 +270,7 @@ fn render_film(a: &Args) -> Res<()> {
     mkdir(&dir)?;
     sweep(&dir);
     // a directory holds one version of the film
-    let note = format!("{}x{} spp {} fog {} bounces {} to {ow}x{oh} crf {crf}\n", o.w, o.h, o.spp, o.fog, o.bounces);
+    let note = format!("{}x{} spp {} gi {} fog {} bounces {} to {ow}x{oh} crf {crf}\n", o.w, o.h, o.spp, o.gi, o.fog, o.bounces);
     let force = a.num("force", 0.0)? > 0.0;
     let settings = dir.join("settings.txt");
     match std::fs::read_to_string(&settings) {

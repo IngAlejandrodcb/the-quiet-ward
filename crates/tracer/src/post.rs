@@ -80,7 +80,7 @@ impl Eye {
     fn limits(set: &str) -> (f32, f32, f32) {
         match set {
             "clean" => (0.3, 6.0, 0.62),
-            "exterior" => (0.8, 6.0, 0.13),
+            "exterior" => (0.8, 5.0, 0.095),
             "dayroom" | "hydro" | "ward" => (0.8, 7.0, 0.17),
             _ => (0.6, 7.0, 0.18),
         }

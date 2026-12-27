@@ -61,7 +61,6 @@ pub fn build() -> Set {
     for (k, z) in [-4.0f32, -9.5, -15.0].into_iter().enumerate() {
         m.add(&fittings::wall_clock(), r.on(if k % 2 == 0 { Left } else { Right }, z - 1.4, 2.35, 0.0));
         m.add(&fittings::vent(0.4, 0.22).painted(M::CleanWood), at(if k % 2 == 0 { 0.9 } else { -0.9 }, h - 0.012, z - 0.9) * Affine3A::from_rotation_x(std::f32::consts::FRAC_PI_2));
-        m.lathe_at(&[(0.0, 0.0), (0.05, 0.0), (0.045, 0.03), (0.02, 0.05), (0.0, 0.05)], 20, M::Brass, vec3(-0.55, h - 0.06, z));
     }
     let tubes = fittings::fluorescent_tubes();
     let case = fittings::fluorescent(false).painted(M::CleanWood);

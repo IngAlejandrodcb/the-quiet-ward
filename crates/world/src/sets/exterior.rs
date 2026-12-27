@@ -189,11 +189,11 @@ fn watcher(s: &mut Set, m: &mut Mesh) {
     m.quad(vec3(x0, y1, z1), vec3(x1 - x0, 0.0, 0.0), vec3(0.0, 0.0, z0 - z1), 0.4, M::Ceiling);
     m.quad(vec3(x0, y0, z0), vec3(x1 - x0, 0.0, 0.0), vec3(0.0, 0.0, z1 - z0), 0.4, M::Floorboards);
     for sx in [-1.0f32, 1.0] {
-        m.add(&cache::mesh("window curtain", || figures::hanging_sheet(0.62, 2.9, 41)), at(-4.2 + 0.62 * sx, 4.55, -0.55));
+        m.add(&cache::mesh("window curtain", || figures::hanging_sheet(0.62, 2.9, 41)), at(-4.42 + 0.80 * sx, 4.55, -0.55));
     }
     let id = s.mesh(cache::mesh("tall 0", || figures::tall_figure(0)));
-    s.actor("figure_window", id, at(-4.2, 4.42, -1.15));
-    let p = vec3(-4.35, 7.0, -2.9);
+    s.actor("figure_window", id, at_yaw(-4.60, 4.80, -1.05, 0.35));
+    let p = vec3(-5.0, 7.35, -3.7);
     s.light("window_lit", LightKind::Point { radius: 0.05 }, p, Vec3::NEG_Y, vec3(34.0, 22.0, 11.0), 0.0);
     let mut b = Mesh::new();
     b.sphere(p, 0.05, 16, M::BulbWarm);
