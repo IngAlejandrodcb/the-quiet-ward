@@ -1,25 +1,38 @@
-//! Sound front end: loops that fade, one-shots, pan, gain and distance, over cpal or WebAudio.
-//! To plug in the audio crate: `const SYNTH: Synth = |s, d, k| { let x = audio::synth(s, d, k); (x.l, x.r) };`
-//! and `SEAMLESS = true`.
+//! Sound front end: loops that fade, one-shots, pan, gain and distance, over cpal or WebAudio. The desktop
+//! synthesises its sounds, the browser fetches the same ones as files.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use world::film::Sfx;
 use world::*;
 
-/// Makes a sound: left and right at 48 kHz. `dur` is only used by loops.
-pub type Synth = fn(Sfx, f32, u32) -> (Vec<f32>, Vec<f32>);
-pub const SYNTH: Synth = stub;
-/// Loops from `SYNTH` already repeat without a seam.
-const SEAMLESS: bool = false;
-const RATE: f32 = 48000.0;
-/// Length of loops, seconds, and of the seam where the end melts into the beginning.
-const LOOP: f32 = 14.0;
-const SEAM: f32 = if SEAMLESS { 0.0 } else { 1.5 };
+pub const RATE: f32 = 48000.0;
+/// The film's mix is lifted to this over the sounds' own level.
+const LIFT: f32 = 2.0;
+
+/// Files hold sounds at this level, so that rooms ringing on top of a bang do not clip.
+pub const HEAD: f32 = 0.5;
+/// Loops are stored with this much of themselves, seconds, repeated at both ends: codecs add silence there.
+pub const LAP: f32 = 0.2;
 
 pub struct Clip {
+    #[cfg(not(target_arch = "wasm32"))]
     pub l: Vec<f32>,
+    #[cfg(not(target_arch = "wasm32"))]
     pub r: Vec<f32>,
+    #[cfg(target_arch = "wasm32")]
+    pub buf: web_sys::AudioBuffer,
+    /// Length of a loop without its overlaps, seconds.
+    #[cfg(target_arch = "wasm32")]
+    pub period: f32,
     pub looped: bool,
+}
+impl Clip {
+    fn secs(&self) -> f32 {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.l.len() as f32 / RATE;
+        #[cfg(target_arch = "wasm32")]
+        return self.buf.duration() as f32;
+    }
 }
 
 pub fn is_loop(s: Sfx) -> bool {
@@ -57,21 +70,45 @@ type Take = (Sfx, u8);
 fn takes(s: Sfx) -> u8 {
     if matches!(s, Sfx::StepGrass | Sfx::StepWet | Sfx::StepTile | Sfx::StepRun) { 5 } else { 1 }
 }
-fn make((sfx, take): Take) -> Clip {
-    let lp = is_loop(sfx);
-    let (mut l, mut r) = SYNTH(sfx, if lp { LOOP + SEAM } else { 0.0 }, sfx as u32 * 16 + take as u32 + 1);
-    if lp && !SEAMLESS {
-        for c in [&mut l, &mut r] {
-            let n = c.len();
-            let s = ((SEAM * RATE) as usize).min(n / 3);
-            for i in 0..s {
-                let k = (i as f32 / s as f32 * std::f32::consts::FRAC_PI_2).sin_cos();
-                c[i] = c[i] * k.0 + c[n - s + i] * k.1;
-            }
-            c.truncate(n - s);
-        }
+pub fn file_name(sfx: Sfx, take: u8) -> String {
+    format!("{sfx:?}{take}").to_lowercase()
+}
+#[cfg(not(target_arch = "wasm32"))]
+pub use native::*;
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use super::*;
+    use audio::{Space, Stereo, space::reverb};
+    pub fn everything() -> Vec<Take> {
+        audio::ALL.iter().filter(|s| **s != Sfx::Silence).flat_map(|s| (0..takes(*s)).map(|k| (*s, k))).collect()
     }
-    Clip { l, r, looped: lp }
+    /// A sound with the corridor and the small room already around it. What rings past the end of a loop goes
+    /// round to its beginning.
+    pub fn raw((sfx, take): Take) -> Stereo {
+        let sp = audio::spec(sfx);
+        let x = audio::synth(sfx, 0.0, sfx as u32 * 16 + take as u32 + 1);
+        let n = x.len();
+        let mut o = Stereo::new(if is_loop(sfx) { n } else { n + (1.4 * RATE) as usize });
+        o.add(&x, 1.0);
+        for (send, room) in [(sp.hall, Space::Hall), (sp.room, Space::Room)] {
+            if send > 0.0 {
+                let y = reverb(&x, room);
+                let m = o.len();
+                for i in 0..y.len() {
+                    let (j, k) = if is_loop(sfx) { (i % n, send) } else { (i, send * ((m as f32 - i as f32) / RATE).clamp(0.0, 1.0)) };
+                    if j < m {
+                        o.l[j] += y.l[i] * k;
+                        o.r[j] += y.r[i] * k;
+                    }
+                }
+            }
+        }
+        o
+    }
+    pub fn make(t: Take) -> Clip {
+        let x = raw(t);
+        Clip { l: x.l, r: x.r, looped: is_loop(t.0) }
+    }
 }
 
 /// A playing sound as the mixer sees it.
@@ -136,7 +173,7 @@ impl Sound {
     pub fn pending(&self) -> usize {
         self.waiting.len()
     }
-    /// Make sounds: on a thread natively, at most one per call in the browser.
+    /// Make sounds on a thread, or collect the ones that have been fetched.
     fn pump(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -156,9 +193,16 @@ impl Sound {
             }
         }
         #[cfg(target_arch = "wasm32")]
-        if let Some(s) = self.queue.pop_front() {
-            self.waiting.remove(&s);
-            self.clips.insert(s, Arc::new(make(s)));
+        {
+            for s in std::mem::take(&mut self.queue) {
+                backend::fetch(s, file_name(s.0, s.1));
+            }
+            for (s, buf) in backend::fetched() {
+                self.waiting.remove(&s);
+                if let Some(buf) = buf {
+                    self.clips.insert(s, Arc::new(Clip { buf, period: audio::spec(s.0).len, looped: is_loop(s.0) }));
+                }
+            }
         }
     }
     fn add(&mut self, sfx: Sfx, gain: f32, at: Option<Vec3>, fade: f32) {
@@ -219,7 +263,7 @@ impl Sound {
             self.voices.clear();
             return;
         };
-        out.master(volume);
+        out.master(volume * LIFT);
         for i in 0..self.voices.len() {
             let (g, p) = self.mix(&self.voices[i]);
             let v = &mut self.voices[i];
@@ -227,7 +271,7 @@ impl Sound {
                 Some(c) if !v.playing => {
                     v.playing = true;
                     if !c.looped {
-                        v.left = c.l.len() as f32 / RATE;
+                        v.left = c.secs();
                     }
                     out.start(v.id, c, if c.looped { 0.0 } else { g }, p);
                 }
@@ -334,6 +378,9 @@ mod backend {
 #[cfg(target_arch = "wasm32")]
 mod backend {
     use super::*;
+    use std::cell::RefCell;
+    use wasm_bindgen::{JsCast, JsValue};
+    use wasm_bindgen_futures::JsFuture;
     use web_sys::*;
 
     struct Node {
@@ -345,21 +392,45 @@ mod backend {
         ctx: AudioContext,
         master: GainNode,
         nodes: HashMap<u32, Node>,
-        bufs: HashMap<usize, AudioBuffer>,
+    }
+    thread_local! {
+        static CTX: RefCell<Option<AudioContext>> = RefCell::default();
+        static GOT: RefCell<Vec<(Take, Option<AudioBuffer>)>> = RefCell::default();
+    }
+    /// Fetch and decode a sound; see `fetched`.
+    pub fn fetch(t: Take, name: String) {
+        let Some(ctx) = CTX.with_borrow(|c| c.clone()) else { return };
+        wasm_bindgen_futures::spawn_local(async move {
+            let get = async || -> Result<AudioBuffer, JsValue> {
+                let w = web_sys::window().ok_or("no window")?;
+                let r: Response = JsFuture::from(w.fetch_with_str(&format!("data/snd/{name}.mp3"))).await?.dyn_into()?;
+                if !r.ok() {
+                    return Err(format!("the server said {}", r.status()).into());
+                }
+                let b: js_sys::ArrayBuffer = JsFuture::from(r.array_buffer()?).await?.dyn_into()?;
+                JsFuture::from(ctx.decode_audio_data(&b)?).await?.dyn_into()
+            };
+            let r = get().await;
+            if let Err(e) = &r {
+                crate::log(&format!("sound {name}: {e:?}"));
+            }
+            GOT.with_borrow_mut(|g| g.push((t, r.ok())));
+        });
+    }
+    pub fn fetched() -> Vec<(Take, Option<AudioBuffer>)> {
+        GOT.with_borrow_mut(std::mem::take)
     }
     impl Out for Web {
         fn start(&mut self, id: u32, c: &Arc<Clip>, gain: f32, pan: f32) {
             let mut go = || -> Result<(), wasm_bindgen::JsValue> {
-                let key = Arc::as_ptr(c) as usize;
-                if !self.bufs.contains_key(&key) {
-                    let b = self.ctx.create_buffer(2, c.l.len().max(1) as u32, RATE)?;
-                    b.copy_to_channel(&c.l, 0)?;
-                    b.copy_to_channel(&c.r, 1)?;
-                    self.bufs.insert(key, b);
-                }
                 let src = self.ctx.create_buffer_source()?;
-                src.set_buffer(Some(&self.bufs[&key]));
-                src.set_loop(c.looped);
+                src.set_buffer(Some(&c.buf));
+                if c.looped {
+                    // the overlap at both ends hides whatever the codec did there
+                    src.set_loop(true);
+                    src.set_loop_start(LAP as f64 * 0.5);
+                    src.set_loop_end(LAP as f64 * 0.5 + c.period as f64);
+                }
                 let g = self.ctx.create_gain()?;
                 g.gain().set_value(gain);
                 let p = self.ctx.create_stereo_panner()?;
@@ -367,7 +438,7 @@ mod backend {
                 src.connect_with_audio_node(&g)?;
                 g.connect_with_audio_node(&p)?;
                 p.connect_with_audio_node(&self.master)?;
-                src.start()?;
+                if c.looped { src.start_with_when_and_grain_offset(0.0, LAP as f64 * 0.5)? } else { src.start()? }
                 self.nodes.insert(id, Node { src, gain: g, pan: p });
                 Ok(())
             };
@@ -388,7 +459,7 @@ mod backend {
             }
         }
         fn master(&mut self, gain: f32) {
-            self.master.gain().set_value(gain * 0.9);
+            self.master.gain().set_value(gain * 0.9 / HEAD);
         }
     }
     pub fn open() -> Option<Box<dyn Out>> {
@@ -398,58 +469,8 @@ mod backend {
         master.connect_with_audio_node(&lim).ok()?;
         lim.connect_with_audio_node(&ctx.destination()).ok()?;
         let _ = ctx.resume();
-        Some(Box::new(Web { ctx, master, nodes: HashMap::new(), bufs: HashMap::new() }))
+        CTX.with_borrow_mut(|c| *c = Some(ctx.clone()));
+        Some(Box::new(Web { ctx, master, nodes: HashMap::new() }))
     }
 }
 
-/// Stand-in sounds: shaped noise and a few sines, enough to judge timing.
-fn stub(sfx: Sfx, dur: f32, seed: u32) -> (Vec<f32>, Vec<f32>) {
-    use Sfx::*;
-    // level, seconds (0 = dur), low-pass Hz, tone Hz, tone share, slow swell Hz
-    let (g, sec, lp, hz, tone, swell) = match sfx {
-        RainOutside => (0.20, 0.0, 5200.0, 0.0, 0.0, 0.05),
-        RainInside => (0.10, 0.0, 900.0, 0.0, 0.0, 0.05),
-        Wind => (0.30, 0.0, 260.0, 0.0, 0.0, 0.13),
-        RoomTone | CorridorTone => (0.16, 0.0, 150.0, 48.0, 0.25, 0.08),
-        WaterDrips => (0.10, 0.0, 500.0, 0.0, 0.0, 0.9),
-        TvStatic => (0.12, 0.0, 7000.0, 0.0, 0.0, 0.7),
-        LampBuzz | CleanHum => (0.06, 0.0, 400.0, 100.0, 0.8, 0.0),
-        Drone => (0.30, 0.0, 120.0, 41.0, 0.7, 0.06),
-        DroneHigh => (0.07, 0.0, 700.0, 622.0, 0.8, 0.21),
-        Whispers => (0.10, 0.0, 3000.0, 0.0, 0.0, 1.7),
-        HeartBeat => (0.70, 0.0, 70.0, 45.0, 0.6, 1.2),
-        Breath | BreathRun => (0.10, 0.0, 1400.0, 0.0, 0.0, 0.45),
-        GurneyRoll => (0.18, 0.0, 300.0, 0.0, 0.0, 3.0),
-        Thunder => (0.8, 5.0, 110.0, 0.0, 0.0, 0.0),
-        TorchClick | LampOn | LampOff | TvOff | TvOn => (0.35, 0.05, 4000.0, 900.0, 0.3, 0.0),
-        TorchFlicker => (0.12, 0.12, 5000.0, 0.0, 0.0, 0.0),
-        StepGrass => (0.18, 0.18, 1800.0, 0.0, 0.0, 0.0),
-        StepWet => (0.22, 0.20, 2600.0, 0.0, 0.0, 0.0),
-        StepTile | StepRun => (0.24, 0.12, 900.0, 120.0, 0.2, 0.0),
-        DoorCreak => (0.20, 1.8, 900.0, 210.0, 0.7, 0.0),
-        DoorSlam => (0.95, 1.2, 180.0, 55.0, 0.4, 0.0),
-        WheelSqueak => (0.10, 0.6, 2000.0, 1450.0, 0.9, 0.0),
-        Stinger => (0.40, 2.6, 900.0, 233.0, 0.6, 0.0),
-        SubDrop => (0.80, 2.5, 60.0, 34.0, 0.8, 0.0),
-        ReverseSwell => (0.30, 2.0, 700.0, 110.0, 0.5, 0.0),
-        LampBurst => (0.45, 0.5, 6000.0, 0.0, 0.0, 0.0),
-        Silence => (0.0, 0.1, 100.0, 0.0, 0.0, 0.0),
-        _ => (0.22, 0.7, 1200.0, 180.0, 0.4, 0.0),
-    };
-    let n = ((if sec > 0.0 { sec } else { dur }) * RATE) as usize;
-    let mut rng = world::noise::Rng::new(seed);
-    let k = 1.0 - (-std::f32::consts::TAU * lp / RATE).exp();
-    let boost = (0.35 / k).sqrt().min(9.0);
-    let mut chan = |side: f32| -> Vec<f32> {
-        let (mut a, mut b) = (0.0f32, 0.0f32);
-        (0..n).map(|i| {
-            let t = i as f32 / RATE;
-            a += (rng.f() * 2.0 - 1.0 - a) * k;
-            b += (a - b) * k;
-            let s = (std::f32::consts::TAU * hz * t * (1.0 + 0.002 * side)).sin();
-            let env = if sec == 0.0 { 1.0 - 0.6 * (0.5 + 0.5 * (std::f32::consts::TAU * swell * t + side).sin()) * (swell > 0.0) as u32 as f32 } else { let u = t / sec; (u * 60.0).min(1.0) * (1.0 - u).powi(2) };
-            (b * boost * (1.0 - tone) + s * tone * 0.5) * env * g
-        }).collect()
-    };
-    (chan(0.0), chan(1.0))
-}

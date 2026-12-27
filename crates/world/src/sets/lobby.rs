@@ -30,6 +30,7 @@ pub fn build() -> Set {
     m.quad(vec3(12.4, 0.0, -9.6), vec3(-6.0, 0.0, 0.0), Vec3::Y * 3.2, 0.3, M::PaintGreen);
     m.quad(vec3(12.4, 0.0, -9.6), vec3(0.0, 0.0, -2.8), Vec3::Y * 3.2, 0.3, M::Void);
     uneven(&mut m, 0.008, 11);
+    r.slabs(&mut m);
     // cornice
     let mut c = Mesh::new();
     c.bevel_box(vec3(-6.0, r.h - 0.16, -14.0), vec3(6.0, r.h, -13.86), 0.05, M::Ceiling);

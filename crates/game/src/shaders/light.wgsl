@@ -22,9 +22,9 @@ fn cookie(c: f32) -> f32 {
     let a = sqrt(max(1.0 - c * c, 0.0)) / c;
     let core = exp(-(a / 0.17) * (a / 0.17));
     let ring = 0.10 * exp(-((a - 0.33) / 0.05) * ((a - 0.33) / 0.05));
-    return min(core * 0.87 + ring + 0.13 * (1.0 - smoothstep(0.42, 0.95, a)), 1.0);
+    return min(core * 0.81 + ring + 0.19 * (1.0 - smoothstep(0.42, 0.95, a)), 1.0);
 }
-const TORCH = vec3f(15.0, 14.2, 12.6);
+const TORCH = vec3f(20.0, 18.9, 16.6);
 
 // Percentage-closer soft shadow of the torch. `q` slides the kernel.
 fn torch_shadow(p: vec3f, n: vec3f, rot: f32, taps: i32) -> f32 {

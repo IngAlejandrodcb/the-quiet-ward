@@ -175,6 +175,14 @@ impl Room {
         wall(m, a, b, bands, &l, depth, bands.last().map_or(M::Plaster, |b| b.1));
         wall_solid(s, a, b, self.h, &l, 0.3);
     }
+    /// Slabs over the ceiling and under the floor, out to the outer face of the walls. Nobody sees them; they keep
+    /// the moon from shining through the joints, which matters to shadow maps.
+    pub fn slabs(&self, m: &mut Mesh) {
+        let o = 0.34;
+        for (y0, y1) in [(self.h + 0.03, self.h + 0.3), (-0.35, -0.05)] {
+            m.cuboid(vec3(self.x0 - o, y0, -self.len - o), vec3(self.x1 + o, y1, o), M::Concrete);
+        }
+    }
     /// Stretches of wall between doorways: (centre in world coordinates, length).
     pub fn runs(&self, side: Side, holes: &[Hole]) -> Vec<(f32, f32)> {
         let (lo, hi) = if matches!(side, Side::Left | Side::Right) { (-self.len, 0.0) } else { (self.x0, self.x1) };

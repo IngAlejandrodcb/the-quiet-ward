@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>The Quiet Ward</title>
+<meta name="claude:search" content="A first-person horror game set in an abandoned psychiatric hospital at night. You explore dark, peeling corridors with a torch, read patient cards and try to get out. It also plays the three-minute short film made in the same rooms. Also: walking simulator, urban exploration, survival horror, WebGPU.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root { color-scheme: dark; --ink: #dbd9cc; --dim: #a3a498; --night: #07090b }
+* { box-sizing: border-box; min-width: 0 }
+html, body { margin: 0; height: 100%; background: var(--night); color: var(--ink); font: 17px/1.55 "Libertinus Serif", Georgia, "Times New Roman", serif; overflow: hidden }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; outline: 0; touch-action: none; user-select: none; -webkit-user-select: none }
+#cover { position: fixed; inset: 0; background: var(--night) url(cover.jpg) 50% 40% / cover; display: flex; align-items: flex-end; transition: opacity 1.4s }
+#cover.gone { opacity: 0; pointer-events: none }
+#words { width: 100%; padding: 26vh clamp(20px, 7vw, 96px) clamp(24px, 6vh, 64px); background: linear-gradient(transparent, rgb(7 9 11 / .9) 62%) }
+h1 { margin: 0 0 10px; font-size: clamp(34px, 6vw, 60px); line-height: 1.05; font-weight: 400; letter-spacing: .06em }
+p { margin: 0 0 6px; max-width: 60ch; text-shadow: 0 1px 8px #000 }
+#say { color: var(--dim); min-height: 1.6em; margin-top: 14px }
+#bar { height: 2px; background: rgb(219 217 204 / .2); margin-top: 8px }
+#bar i { display: block; height: 100%; width: 0; background: var(--ink) }
+#cover.stuck #bar { display: none }
+@media (prefers-reduced-motion: reduce) { #cover { transition: none } }
+</style>
+</head>
+<body>
+<canvas id="ward" tabindex="0" aria-label="The Quiet Ward, a first-person horror game"></canvas>
+<div id="cover">
+  <div id="words">
+    <h1>The Quiet Ward</h1>
+    <p>Greyhollow Psychiatric Hospital closed in 1974. Someone left a lamp on. Best with headphones, in a dark room.</p>
+    <p>W A S D to walk, mouse to look, Shift to run, F for the torch, E to read. On a phone, drag with both thumbs.</p>
+    <p id="say" role="status">Opening the gate…</p>
+    <div id="bar"><i></i></div>
+  </div>
+</div>
+<script type="module">
+const root = document.documentElement, cover = document.getElementById('cover'), say = document.getElementById('say'), bar = document.querySelector('#bar i');
+const stop = text => { cover.classList.remove('gone'); cover.classList.add('stuck'); say.textContent = text };
+// the program reports here: "ready", or what went wrong
+const watch = new MutationObserver(() => {
+  const s = root.dataset.ward;
+  if (s === 'ready') { cover.classList.add('gone'); document.getElementById('ward').focus() }
+  else if (s) stop(s);
+});
+watch.observe(root, { attributes: true, attributeFilter: ['data-ward'] });
+addEventListener('error', e => { if (/unreachable|RuntimeError|panick/i.test(e.message || '')) stop('The game has stopped. Reload the page to try again.') });
+
+const SIZE = __SIZE__;
+if (!navigator.gpu) {
+  stop('This browser cannot run the game: it needs WebGPU. Try a current Chrome or Edge on a computer, or Safari 26 or later.');
+} else {
+  try {
+    const { default: start } = await import('./game.js');
+    const r = await fetch('game_bg.wasm');
+    if (!r.ok) throw new Error('the server said ' + r.status);
+    const parts = [], from = r.body.getReader();
+    for (let got = 0; ;) {
+      const { done, value } = await from.read();
+      if (done) break;
+      parts.push(value);
+      got += value.length;
+      bar.style.width = Math.min(100, got / SIZE * 100) + '%';
+    }
+    say.textContent = 'Going in…';
+    await start({ module_or_path: await new Blob(parts, { type: 'application/wasm' }).arrayBuffer() });
+  } catch (e) {
+    // winit leaves its start function by throwing; that one is not an error
+    if (!/Using exceptions for control flow/.test(e)) stop('The game could not start: ' + (e.message || e));
+  }
+}
+</script>
+</body>
+</html>

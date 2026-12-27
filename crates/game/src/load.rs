@@ -1,6 +1,7 @@
 //! Everything slow, cut into steps: textures, set building, packing, probe baking.
 //! A thread runs the steps on the desktop; the browser runs a few of them every frame.
 use crate::bake::Baker;
+use crate::files;
 use crate::geo::{self, Geo};
 use std::collections::HashMap;
 use web_time::{Duration, Instant};
@@ -51,6 +52,23 @@ fn build_set(name: &str) -> Set {
     sets::by_name(name)
 }
 
+fn tex_files(t: T) -> [String; 2] {
+    ["c", "n"].map(|k| format!("tex/{}_{k}.jpg", t.name()))
+}
+/// A texture from its two files; `None` while they are not there.
+fn packed_tex(t: T, half: &mut Option<Vec<u8>>) -> Option<Result<TexSet, String>> {
+    let [c, n] = tex_files(t);
+    if half.is_none() {
+        match files::take(&c)? {
+            Ok(b) => *half = Some(b),
+            Err(e) => return Some(Err(e)),
+        }
+    }
+    let n = files::take(&n)?;
+    let c = half.take()?;
+    Some(n.and_then(|n| crate::pack::read_tex(&c, &n)))
+}
+
 enum Stage {
     Build,
     Tex(Vec<T>),
@@ -65,19 +83,20 @@ pub struct Load {
     set: Option<Set>,
     geo: Option<Geo>,
     bake: Option<Baker>,
-    /// Rows of a texture being synthesised a little at a time (browser).
-    rows: Vec<world::tex::Px>,
+    /// Colour half of a texture whose other half is still on its way.
+    half: Option<Vec<u8>>,
     tex_total: usize,
     probes: usize,
+    /// Nothing to do until a file arrives.
+    pub idle: bool,
     /// Finished textures not yet handed over.
     pub fresh: Vec<(T, TexSet)>,
     pub timing: Vec<(&'static str, Duration)>,
 }
-/// Synthesise at most this many texels before giving the browser a turn.
 
 impl Load {
     pub fn new(name: &str, probes: usize) -> Load {
-        Load { name: name.into(), stage: Stage::Build, set: None, geo: None, bake: None, rows: vec![], tex_total: 0, probes, fresh: vec![], timing: vec![] }
+        Load { name: name.into(), stage: Stage::Build, set: None, geo: None, bake: None, half: None, tex_total: 0, probes, idle: false, fresh: vec![], timing: vec![] }
     }
     pub fn what(&self) -> &'static str {
         match &self.stage {
@@ -91,7 +110,7 @@ impl Load {
     pub fn progress(&self) -> f32 {
         match &self.stage {
             Stage::Build => 0.02,
-            Stage::Tex(v) => 0.12 + 0.5 * (1.0 - (v.len() as f32 - self.rows.len() as f32 / (1024.0 * 1024.0)) / self.tex_total.max(1) as f32),
+            Stage::Tex(v) => 0.12 + 0.5 * (1.0 - v.len() as f32 / self.tex_total.max(1) as f32),
             Stage::Pack => 0.63,
             Stage::Bake => 0.7 + 0.3 * self.bake.as_ref().map_or(0.0, |b| b.progress()),
             Stage::Done => 1.0,
@@ -106,12 +125,25 @@ impl Load {
     /// Do one piece of work. Returns the finished scene at the end.
     pub fn step(&mut self, store: &mut TexStore) -> Option<Scene> {
         let t0 = Instant::now();
+        self.idle = false;
         match &mut self.stage {
             Stage::Build => {
-                let mut set = build_set(&self.name);
-                crate::story::dress(&mut set, &self.name);
+                let set = match files::take(&format!("{}.ward", self.name)).map(|f| f.and_then(|b| crate::pack::read(&b))) {
+                    Some(Ok(set)) => set,
+                    Some(Err(e)) if cfg!(target_arch = "wasm32") => panic!("{}: {e}", self.name),
+                    None if cfg!(target_arch = "wasm32") => {
+                        self.idle = true;
+                        return None;
+                    }
+                    _ => {
+                        let mut set = build_set(&self.name);
+                        crate::story::dress(&mut set, &self.name);
+                        set
+                    }
+                };
                 let mut need = needs(&set);
                 need.retain(|t| !store.sets.contains_key(&(*t as u16)));
+                need.iter().flat_map(|t| tex_files(*t)).for_each(|f| files::ask(&f));
                 self.tex_total = need.len();
                 self.set = Some(set);
                 self.stage = Stage::Tex(need);
@@ -123,8 +155,16 @@ impl Load {
                     return None;
                 }
                 let t = need[0];
+                let set = match packed_tex(t, &mut self.half) {
+                    Some(Ok(s)) => s,
+                    Some(Err(e)) if cfg!(target_arch = "wasm32") => panic!("{}: {e}", t.name()),
+                    None if cfg!(target_arch = "wasm32") => {
+                        self.idle = true;
+                        return None;
+                    }
+                    _ => TexSet::load(t),
+                };
                 need.remove(0);
-                let set = TexSet::load(t);
                 self.fresh.push((t, set.clone()));
                 // only the smallest level is needed again on this side
                 store.sets.insert(t as u16, TexSet { size: set.size, mips: vec![set.mips.last().unwrap().clone()] });
@@ -198,6 +238,7 @@ impl Loader {
             return;
         }
         self.queue.push(name.into());
+        files::ask(&format!("{name}.ward"));
         #[cfg(not(target_arch = "wasm32"))]
         {
             let probes = self.probes;
@@ -269,11 +310,15 @@ impl Loader {
             }
             let mut l = self.now.take().unwrap();
             let r = l.step(&mut self.store);
+            let idle = l.idle;
             self.fresh.append(&mut l.fresh);
             self.status = Some((l.name.clone(), l.what(), l.progress()));
             match r {
                 Some(s) => self.finish(s, &l.timing),
                 None => self.now = Some(l),
+            }
+            if idle {
+                return;
             }
         }
     }

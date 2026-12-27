@@ -24,6 +24,7 @@ pub fn build() -> Set {
     floor(&mut m, (r.x0, r.x1), (0.0, -r.len), 0.0, M::FloorTile);
     ceiling(&mut m, (r.x0, r.x1), (0.0, -r.len), r.h, M::Ceiling);
     uneven(&mut m, 0.005, 31);
+    r.slabs(&mut m);
     hang_door(&mut s, &mut m, &r, Near, 0.0, 0.24, 0, None, 0.0);
     for w in wins {
         hang_window(&mut s, &mut m, &r, Far, w, 2, true);

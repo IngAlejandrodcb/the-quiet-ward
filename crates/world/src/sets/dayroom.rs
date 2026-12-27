@@ -107,6 +107,7 @@ pub fn build() -> Set {
     floor(&mut m, (r.x0, r.x1), (0.0, -r.len), 0.0, M::Checker);
     ceiling(&mut m, (r.x0, r.x1), (0.0, -r.len), r.h, M::Ceiling);
     uneven(&mut m, 0.007, 41);
+    r.slabs(&mut m);
     hang_door(&mut s, &mut m, &r, Near, 0.0, 0.24, 1, None, 0.0);
     for (i, w) in lw.iter().enumerate() {
         hang_window(&mut s, &mut m, &r, Left, *w, 0, false);

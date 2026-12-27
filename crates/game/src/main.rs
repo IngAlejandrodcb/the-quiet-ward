@@ -1,14 +1,17 @@
 //! THE QUIET WARD, playable. Desktop: `game [quality=High] [start=<location>] [size=1280x720]`,
 //! `game shot …` for one frame off screen, `game bot …` for a scripted run through everything.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 mod app;
 mod bake;
 mod bvh;
 #[cfg(not(target_arch = "wasm32"))]
 mod demo;
+mod files;
 mod game;
 mod geo;
 mod gpu;
 mod load;
+mod pack;
 mod player;
 mod render;
 mod sound;
@@ -33,6 +36,10 @@ fn main() {
     match a.first().map(|s| s.as_str()) {
         Some("shot") => tools::shot(&a[1..]),
         Some("bot") => tools::bot(&a[1..]),
+        Some("pack") => {
+            let g = tools::Args(&a[1..]);
+            pack::make::all(std::path::Path::new(g.get("out").unwrap_or("out/data")), g.num("err", 0.0015), g.num("jpeg", 90.0) as u8, g.get("only"));
+        }
         _ => {
             let g = tools::Args(&a);
             app::run(app::Options {

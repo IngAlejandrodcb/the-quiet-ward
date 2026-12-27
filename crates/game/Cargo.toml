@@ -6,17 +6,20 @@ edition.workspace = true
 
 [dependencies]
 world = { path = "../world" }
+audio = { path = "../audio" }
 glam = { workspace = true, features = ["bytemuck"] }
 bytemuck.workspace = true
 ab_glyph = "0.2"
 web-time = "1.1"
+miniz_oxide = { version = "0.8", features = ["with-alloc"] }
+image.workspace = true
 winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan", "dx12", "metal", "gles"] }
 pollster = "1.0"
 cpal = "0.18"
-image.workspace = true
+meshopt = "0.7"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "webgpu"] }
@@ -27,5 +30,5 @@ console_error_panic_hook = "0.1"
 web-sys = { version = "0.3", features = [
     "Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "Navigator", "Location", "console",
     "AudioContext", "BaseAudioContext", "AudioBuffer", "AudioBufferSourceNode", "AudioScheduledSourceNode", "AudioNode", "AudioParam",
-    "AudioDestinationNode", "GainNode", "StereoPannerNode", "DynamicsCompressorNode",
+    "AudioDestinationNode", "GainNode", "Response", "StereoPannerNode", "DynamicsCompressorNode",
 ] }

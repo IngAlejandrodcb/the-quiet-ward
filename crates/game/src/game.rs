@@ -194,7 +194,8 @@ impl Game {
             Mode::Play => self.waiting.is_some(),
             _ => true,
         };
-        self.absorb(if idle { 40.0 } else { 4.0 });
+        // the browser has one thread: it builds rooms between rooms, and only fetches while someone is walking
+        self.absorb(if idle { 40.0 } else if cfg!(target_arch = "wasm32") { 0.0 } else { 4.0 });
         self.adapt_scale(dt);
         i.look *= self.set.sens;
         if self.set.invert {

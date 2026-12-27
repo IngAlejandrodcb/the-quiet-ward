@@ -49,6 +49,7 @@ pub fn build() -> Set {
     floor(&mut m, (r.x0, r.x1), (0.0, -r.len), 0.0, M::Lino);
     ceiling(&mut m, (r.x0, r.x1), (0.0, -r.len), H, M::Ceiling);
     uneven(&mut m, 0.008, 21);
+    r.slabs(&mut m);
     for (i, w) in wins.iter().enumerate() {
         hang_window(&mut s, &mut m, &r, Left, *w, if i % 3 == 1 { 0 } else { 2 }, true);
     }
