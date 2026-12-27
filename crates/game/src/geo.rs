@@ -28,6 +28,8 @@ pub struct GMesh {
     pub glass: Option<Lod>,
     pub mid: Vec3,
     pub radius: f32,
+    /// Lowest corner in the mesh's own space.
+    pub lo: Vec3,
 }
 /// One thing to draw: a set object, or a merged clump of dressing.
 #[derive(Clone, Debug)]
@@ -178,7 +180,7 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
     let mut coarse: Vec<Option<Mesh>> = vec![];
     for m in &sources {
         let (lo, hi) = m.bounds();
-        let mut g = GMesh { mid: (lo + hi) * 0.5, radius: (hi - lo).length() * 0.5, ..Default::default() };
+        let mut g = GMesh { mid: (lo + hi) * 0.5, radius: (hi - lo).length() * 0.5, lo, ..Default::default() };
         let l = p.push(m, |x| kind(x) != Kind::Glass, 0.0);
         g.solid.push(l);
         let gl = p.push(m, |x| kind(x) == Kind::Glass, 0.0);

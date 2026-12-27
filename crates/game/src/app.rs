@@ -42,6 +42,9 @@ pub struct App {
     fingers: HashMap<u64, Finger>,
     last: Instant,
     locked: bool,
+    /// Browser: the pointer was locked last frame, and clicks that failed to lock it.
+    #[cfg(target_arch = "wasm32")]
+    lock: (bool, u32),
     /// Options from the command line.
     opt: Options,
 }
@@ -83,7 +86,7 @@ async fn connect(win: Arc<Window>, opt: Options) -> Result<View, String> {
 
 impl App {
     pub fn new(opt: Options) -> App {
-        App { win: None, view: Rc::new(RefCell::new(None)), keys: HashSet::new(), pressed: vec![], look: Vec2::ZERO, pointer: Vec2::ZERO, clicked: false, held: false, fingers: HashMap::new(), last: Instant::now(), locked: false, opt }
+        App { win: None, view: Rc::new(RefCell::new(None)), keys: HashSet::new(), pressed: vec![], look: Vec2::ZERO, pointer: Vec2::ZERO, clicked: false, held: false, fingers: HashMap::new(), last: Instant::now(), locked: false, #[cfg(target_arch = "wasm32")] lock: (false, 0), opt }
     }
     /// Take or release the mouse, as the game wishes.
     fn hold_mouse(&mut self, want: bool, game: &mut Game) {
@@ -103,18 +106,18 @@ impl App {
             // the browser releases the pointer on Esc without telling us
             let has = web_sys::window().and_then(|w| w.document()).and_then(|d| d.pointer_lock_element()).is_some();
             if want && self.locked && !has && !game.loose {
-                if game.had_lock {
+                if self.lock.0 {
                     game.pause();
                     self.locked = false;
                 } else if self.clicked {
                     // refused (sandboxed frame): look by dragging
-                    game.lock_wait += 1;
-                    if game.lock_wait > 1 {
+                    self.lock.1 += 1;
+                    if self.lock.1 > 1 {
                         game.loose = true;
                     }
                 }
             }
-            game.had_lock = has;
+            self.lock.0 = has;
         }
     }
     fn input(&mut self, game: &mut Game) -> Input {

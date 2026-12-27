@@ -28,6 +28,15 @@ pub struct Input {
 pub const RADIUS: f32 = 0.28;
 pub const EYE: f32 = 1.62;
 
+/// Which way is up at depth `z`: the corkscrew corridor turns about its long axis.
+pub fn up_at(s: &Scene, z: f32) -> Vec3 {
+    if wound(s) { Quat::from_rotation_z(sets::twist::angle(z)) * Vec3::Y } else { Vec3::Y }
+}
+/// Is this the finished corkscrew (and not a stand-in for it)?
+fn wound(s: &Scene) -> bool {
+    s.name == "twist" && s.geo.lo.z < -40.0
+}
+
 /// Collision with a location: solid boxes, walls found by short rays, room bounds.
 pub struct Phys<'a> {
     pub solids: &'a [(Vec3, Vec3)],
@@ -38,10 +47,12 @@ pub struct Phys<'a> {
     pub gates: &'a [(Vec3, Vec3)],
     /// Gravity follows the floor (the corkscrew corridor).
     pub follow: bool,
+    /// ... and by the exact amount the set was wound.
+    pub wound: bool,
 }
 impl<'a> Phys<'a> {
     pub fn new(s: &'a Scene, gates: &'a [(Vec3, Vec3)]) -> Phys<'a> {
-        Phys { solids: &s.set.solids, bvh: &s.geo.bvh, lo: s.geo.lo, hi: s.geo.hi, gates, follow: s.name == "twist" }
+        Phys { solids: &s.set.solids, bvh: &s.geo.bvh, lo: s.geo.lo, hi: s.geo.hi, gates, follow: s.name == "twist", wound: wound(s) }
     }
     /// Move a standing person out of whatever they are in.
     pub fn push(&self, mut p: Vec3, up: Vec3) -> Vec3 {
@@ -227,7 +238,7 @@ impl Player {
             }
             if ph.follow {
                 // roll with the building, carrying the view along
-                let n = self.up.lerp(h.n, 1.0 - (-dt * 5.0).exp()).normalize();
+                let n = if ph.wound { Quat::from_rotation_z(sets::twist::angle(p.z)) * Vec3::Y } else { self.up.lerp(h.n, 1.0 - (-dt * 5.0).exp()).normalize() };
                 self.base = (Quat::from_rotation_arc(self.up, n) * self.base).normalize();
                 self.up = n;
             }

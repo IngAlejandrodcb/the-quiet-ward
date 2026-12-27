@@ -28,6 +28,7 @@ struct Globals {
     q0: vec4f,        // shadow taps, reflection steps, ao slices, fog steps
     q1: vec4f,        // light shadow map size, vpl count, longest reflection ray, fog blur
     q2: vec4f,        // crt gain, crt static, exposure min, exposure max
+    q3: vec4f,        // meter key, 1 for the plain curve of the preview tool, half fov
     look: vec4f,      // exposure, fade, white, glitch
     out: vec4f,       // output w, h, brightness, shutter / dt
     post: vec4f,      // grain, aberration, vignette, bloom

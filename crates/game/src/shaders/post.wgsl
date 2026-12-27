@@ -104,7 +104,7 @@ fn unsquash(c: vec3f) -> vec3f { return c / max(1.0 - lum(c), 1e-3); }
 @fragment fn fs_meter(i: Full) -> @location(0) vec4f {
     var l = 0.0;
     for (var y = 0; y < 3; y++) {
-        for (var x = 0; x < 3; x++) { l += log(lum(textureSampleLevel(a, s, i.uv + (vec2f(f32(x), f32(y)) - 1.0) / 96.0, 0.0).rgb) + 1e-3); }
+        for (var x = 0; x < 3; x++) { l += log(min(lum(textureSampleLevel(a, s, i.uv + (vec2f(f32(x), f32(y)) - 1.0) / 96.0, 0.0).rgb), 2.0) + 1e-3); }
     }
     return vec4f(l / 9.0, 0.0, 0.0, 1.0);
 }
@@ -120,12 +120,12 @@ fn unsquash(c: vec3f) -> vec3f { return c / max(1.0 - lum(c), 1e-3); }
             n += k;
         }
     }
-    let want = clamp(0.11 / exp(l / n), G.q2.z, G.q2.w);
+    let want = clamp(G.q3.x / exp(l / n), G.q2.z, G.q2.w);
     let old = textureLoad(b, vec2i(0), 0).r;
     let dt = G.probe_inv.w;
     if (dt < 0.0 || old <= 0.0) { return vec4f(want); }
     // eyes close quickly and open slowly
-    return vec4f(old * pow(want / old, 1.0 - exp(-dt * select(1.1, 3.0, want < old))));
+    return vec4f(old * pow(want / old, 1.0 - exp(-dt * select(0.91, 4.5, want < old))));
 }
 // a = monitor camera; what the tube makes of it
 @fragment fn fs_crt(i: Full) -> @location(0) vec4f {
@@ -157,6 +157,18 @@ fn rnd(p: vec2f) -> f32 {
     let q = fract(p * vec2f(0.1031, 0.1030));
     let r = q + dot(q, q.yx + 33.33);
     return fract((r.x + r.y) * r.x);
+}
+// Film response and colour grade, from tracer/src/post.rs: linear exposed light in, display code out.
+fn develop(c0: vec3f) -> vec3f {
+    let c = mix(max(c0, vec3f(0.0)), vec3f(lum(c0)), 0.1);
+    let x = pow(c + 0.25 * c * c, vec3f(0.91));
+    var d = x / (x + 0.345);
+    let y = dot(d, vec3f(0.2627, 0.678, 0.0593));
+    d = mix(vec3f(y), d, 0.90);
+    // cool shadows, warm highlights
+    d *= mix(vec3f(0.90, 1.01, 1.02), vec3f(1.045, 1.0, 0.925), smoothstep(0.03, 0.62, y));
+    let base = vec3f(0.0085, 0.0125, 0.0135);
+    return base + d * (1.0 - base);
 }
 // a = picture, b = bloom
 @fragment fn fs_final(i: Full) -> @location(0) vec4f {
@@ -196,17 +208,23 @@ fn rnd(p: vec2f) -> f32 {
         c = max(c + c / max(l0, 1e-4) * k, vec3f(0.0));
     }
     let halo = textureSampleLevel(b, s, uv, 0.0).rgb / 6.0;
-    c = mix(c, halo, G.post.w);
-    c *= textureLoad(t_ev, vec2i(0), 0).r * G.look.x * G.out.z;
+    let white = sat(G.look.z);
+    c = mix(c, halo, G.post.w) + max(halo - 0.6, vec3f(0.0)) * vec3f(1.0, 0.30, 0.10) * 0.03 * G.post.w;
+    c *= textureLoad(t_ev, vec2i(0), 0).r * G.look.x * G.out.z * G.look.y * (1.0 + 12.0 * white * white);
     // lens falloff
-    let asp = vec2f(G.out.x / G.out.y, 1.0) * q;
-    let f = 1.0 / (1.0 + dot(asp, asp) * G.post.z);
-    c *= f * f;
-    c = aces(c);
-    if (G.post.z > 0.0) { c = mix(c, vec3f(lum(c)), 0.08 + 0.5 * gl) + vec3f(-0.002, 0.0, 0.003) * (1.0 - lum(c)); }
-    c = mix(c, vec3f(1.0), G.look.z) * G.look.y;
-    var o = srgb(clamp(c, vec3f(0.0), vec3f(1.0)));
+    let lens = vec2f(G.out.x / G.out.y, 1.0) * q * 2.0 * tan(G.q3.z);
+    let f = 1.0 / (1.0 + dot(lens, lens));
+    c *= mix(1.0, f * f, G.post.z);
+    var o: vec3f;
+    if (G.q3.y > 0.0) {
+        o = srgb(aces(c));
+    } else {
+        o = mix(develop(c), vec3f(1.0), white * white) * smoothstep(0.0, 0.35, G.look.y);
+        o = mix(o, vec3f(dot(o, vec3f(0.2627, 0.678, 0.0593))), 0.5 * gl);
+    }
+    // grain, strongest in the lower mid-tones, plus half a step of dither
     let g = rnd(i.pos.xy + fract(t * 7.31) * 613.0) + rnd(i.pos.yx + fract(t * 3.17) * 917.0) - 1.0;
-    o += g * (G.post.x * (0.35 + 0.65 * sqrt(lum(o))) * G.look.y * 0.045 + 0.5 / 255.0);
-    return vec4f(o, 1.0);
+    let y = sat(lum(o));
+    o += g * (G.post.x * (0.0032 + 0.0145 * sqrt(y) * (1.0 - y * 0.85)) * 2.4 + 0.5 / 255.0);
+    return vec4f(clamp(o, vec3f(0.0), vec3f(1.0)), 1.0);
 }

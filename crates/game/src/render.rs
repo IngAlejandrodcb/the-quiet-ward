@@ -43,15 +43,16 @@ pub const QUALITY: [Quality; 4] = [
 #[derive(Clone)]
 pub struct FrameIn {
     pub frame: Frame,
-    /// Second camera whose picture is on the CRT, brightness gain and 0..1 snow.
-    pub monitor: Option<Camera>,
+    /// What the closed-circuit camera sees: its camera, moves and visibilities (lights and torch are shared).
+    pub monitor: Option<Box<Frame>>,
+    /// Brightness gain of the CRT and 0..1 snow.
     pub crt: (f32, f32),
     /// Light levels seen only in the planar mirror (the water that shows a lit room).
     pub mirror_levels: Vec<(String, f32)>,
     /// Exposure multiplier, fade, burn to white, tape glitch.
     pub look: [f32; 4],
-    /// Limits of automatic exposure; equal values fix it.
-    pub exposure: (f32, f32),
+    /// Automatic exposure: least, most, and the average it aims for. Equal limits fix it.
+    pub exposure: (f32, f32, f32),
     pub brightness: f32,
     pub grain: f32,
     /// Leave out lens effects, for comparison with the film renderer.
@@ -62,7 +63,7 @@ pub struct FrameIn {
 }
 impl FrameIn {
     pub fn new(frame: Frame) -> FrameIn {
-        FrameIn { frame, monitor: None, crt: (10.0, 0.0), mirror_levels: vec![], look: [1.0, 1.0, 0.0, 0.0], exposure: (0.5, 3.0), brightness: 1.0, grain: 1.0, raw: false, dt: 1.0 / 60.0, cut: false }
+        FrameIn { frame, monitor: None, crt: (10.0, 0.0), mirror_levels: vec![], look: [1.0, 1.0, 0.0, 0.0], exposure: (0.6, 4.0, 0.11), brightness: 1.0, grain: 1.0, raw: false, dt: 1.0 / 60.0, cut: false }
     }
 }
 
@@ -97,6 +98,7 @@ struct Globals {
     q0: Vec4,
     q1: Vec4,
     q2: Vec4,
+    q3: Vec4,
     look: Vec4,
     out: Vec4,
     post: Vec4,
@@ -191,8 +193,9 @@ pub struct GpuScene {
     faces: Vec<FaceU>,
     casters: Vec<Caster>,
     lamp_size: u32,
-    /// Current pose of the moving items.
+    /// Current pose of the moving items, and their pose for the closed-circuit camera.
     pose: Vec<(Affine3A, u8)>,
+    tape: Vec<(Affine3A, u8)>,
     bounds: Vec<(Vec3, f32)>,
     sun_at: Vec3,
     vpl: Vec<[Vec4; 3]>,
@@ -266,7 +269,6 @@ pub struct Renderer {
     frame: u32,
     prev_vp: Mat4,
     prev_mirror: Mat4,
-    mats_seen: Vec<bool>,
     /// Draw calls and triangles of the last frame.
     pub stats: std::cell::Cell<(u32, u32)>,
 }
@@ -428,7 +430,6 @@ impl Renderer {
             frame: 0,
             prev_vp: Mat4::IDENTITY,
             prev_mirror: Mat4::IDENTITY,
-            mats_seen: vec![],
             stats: Default::default(),
             scale: q.scale,
             lib,
@@ -466,7 +467,9 @@ impl Renderer {
         let geo = &cpu.geo;
         let insts: Vec<InstU> = geo.items.iter().map(|i| { let r = rows(&i.xf); InstU { now: r, prev: r, rest: r, glow: [i.glow as u32, 0, 0, 0] } }).collect();
         let sto = BufferUsages::STORAGE;
-        let inst_buf = g.buffer("instances", cast_slice(&insts), sto);
+        // moving things have a second slot at the end for the closed-circuit camera
+        let twins: Vec<InstU> = insts.iter().chain(&insts[..geo.dynamics]).copied().collect();
+        let inst_buf = g.buffer("instances", cast_slice(&twins), sto);
         let shown = g.empty("visible", (geo.items.len() as u64 * 4 * 24).max(4096), sto);
         let glow_buf = g.empty("glows", geo.glows.len() as u64 * 8, sto);
         let v = |t: &Texture| t.create_view(&Default::default());
@@ -515,11 +518,7 @@ impl Renderer {
             BindingResource::Sampler(&self.cmp),
             BindingResource::Sampler(&self.clamp),
         ]));
-        let bounds = geo.items.iter().map(|i| {
-            let m = &geo.meshes[i.mesh];
-            let s = i.xf.matrix3.x_axis.length().max(i.xf.matrix3.y_axis.length()).max(i.xf.matrix3.z_axis.length());
-            (i.xf.transform_point3(m.mid), m.radius * s)
-        }).collect();
+        let bounds = geo.items.iter().map(|i| Self::bound(&geo.meshes[i.mesh], &i.xf)).collect();
         let has_screen = geo.items.iter().position(|i| {
             let m = &geo.meshes[i.mesh].solid[0];
             geo.index[m.first as usize..(m.first + m.count) as usize].iter().any(|v| geo.verts[*v as usize].m == M::Screen as u32)
@@ -528,6 +527,7 @@ impl Renderer {
             vbuf: g.buffer("vertices", cast_slice(&geo.verts), BufferUsages::VERTEX),
             ibuf: g.buffer("indices", cast_slice(&geo.index), BufferUsages::INDEX),
             pose: geo.items[..geo.dynamics].iter().map(|i| (i.xf, i.vis)).collect(),
+            tape: vec![],
             has_glass: geo.meshes.iter().any(|m| m.glass.is_some()),
             insts,
             inst_buf,
@@ -597,14 +597,17 @@ impl Renderer {
         self.t = None;
     }
 
-    /// Which items a view sees, grouped for instancing, nearest first.
-    fn cull(gs: &GpuScene, vp: &Mat4, eye: Vec3, mask: u8, err: f32, shown: &mut Vec<u32>, glass: bool) -> Vec<Draw> {
+    /// Which items a view sees, grouped for instancing, nearest first. `tape` uses the second set of poses.
+    #[allow(clippy::too_many_arguments)]
+    fn cull(gs: &GpuScene, vp: &Mat4, eye: Vec3, mask: u8, err: f32, shown: &mut Vec<u32>, glass: bool, tape: bool) -> Vec<Draw> {
         let pl = Planes::new(vp);
         let geo = &gs.cpu.geo;
         let mut v: Vec<(usize, usize, f32, u32)> = vec![];
         for (i, it) in geo.items.iter().enumerate() {
-            let vis = if i < geo.dynamics { gs.pose[i].1 } else { it.vis };
-            let (c, r) = gs.bounds[i];
+            let moves = i < geo.dynamics;
+            let vis = if !moves { it.vis } else if tape { gs.tape[i].1 } else { gs.pose[i].1 };
+            let (c, r) = if tape && moves { Self::bound(&geo.meshes[it.mesh], &gs.tape[i].0) } else { gs.bounds[i] };
+            let id = if tape && moves { geo.items.len() + i } else { i } as u32;
             if vis & mask == 0 || !pl.sees(c, r) {
                 continue;
             }
@@ -612,7 +615,7 @@ impl Renderer {
             let d = (c.distance(eye) - r).max(0.0);
             if glass {
                 if m.glass.is_some() {
-                    v.push((it.mesh, usize::MAX, d, i as u32));
+                    v.push((it.mesh, usize::MAX, d, id));
                 }
                 continue;
             }
@@ -620,7 +623,7 @@ impl Renderer {
                 continue;
             }
             let lod = m.solid.iter().rposition(|l| l.cell <= d * err).unwrap_or(0);
-            v.push((it.mesh, lod, if d == 0.0 { 1e3 } else { d }, i as u32));
+            v.push((it.mesh, lod, if d == 0.0 { 1e3 } else { d }, id));
         }
         v.sort_unstable_by_key(|a| (a.0, a.1));
         let mut out: Vec<(f32, Draw)> = vec![];
@@ -636,6 +639,10 @@ impl Renderer {
         out.into_iter().map(|d| d.1).collect()
     }
 
+    fn bound(m: &GMesh, x: &Affine3A) -> (Vec3, f32) {
+        let k = x.matrix3.x_axis.length().max(x.matrix3.y_axis.length()).max(x.matrix3.z_axis.length());
+        (x.transform_point3(m.mid), m.radius * k)
+    }
     fn light_u(l: &Light, level: f32, c: &Caster) -> LightU {
         let color = (l.color * level).extend(c.layer as f32);
         let cube = c.cube as u32 as f32;
@@ -796,8 +803,7 @@ impl Renderer {
             gs.insts[i].prev = if cut { r } else { gs.insts[i].now };
             gs.insts[i].now = r;
             if (x, v) != gs.pose[i] {
-                let m = &gs.cpu.geo.meshes[it.mesh];
-                let b = (x.transform_point3(m.mid), m.radius * x.matrix3.x_axis.length());
+                let b = Self::bound(&gs.cpu.geo.meshes[it.mesh], &x);
                 if (v | gs.pose[i].1) & vis::SHADOW != 0 {
                     moved.extend([gs.bounds[i], b]);
                 }
@@ -812,8 +818,10 @@ impl Renderer {
         // ---- lights
         let levels: HashMap<&str, f32> = f.levels.iter().map(|m| (m.0.as_str(), m.1)).collect();
         let mirrored: HashMap<&str, f32> = inp.mirror_levels.iter().map(|m| (m.0.as_str(), m.1)).collect();
-        let level = |n: &str, d: f32| *levels.get(n).unwrap_or(&d);
-        let mlevel = |n: &str, d: f32| mirrored.get(n).copied().unwrap_or_else(|| level(n, d));
+        // lights called mirror_* only exist in reflections
+        let given = |n: &str, d: f32| *levels.get(n).unwrap_or(&d);
+        let level = |n: &str, d: f32| if n.starts_with("mirror_") { 0.0 } else { given(n, d) };
+        let mlevel = |n: &str, d: f32| mirrored.get(n).copied().unwrap_or_else(|| given(n, d));
         let lights = gs.cpu.set.lights.clone();
         let eye = f.cam.pos;
         let mut lu = [LightU::zeroed(); MAX_LIGHTS * 2];
@@ -888,8 +896,8 @@ impl Renderer {
         let mut views = vec![(0usize, main)];
         let mut shown: Vec<u32> = vec![];
         let k = main.rz.w;
-        let d_main = Self::cull(gs, &main.vp, eye, vis::CAMERA, k * self.q.error, &mut shown, false);
-        let d_glass = if gs.has_glass { Self::cull(gs, &main.vp, eye, vis::CAMERA, k, &mut shown, true) } else { vec![] };
+        let d_main = Self::cull(gs, &main.vp, eye, vis::CAMERA, k * self.q.error, &mut shown, false, false);
+        let d_glass = if gs.has_glass { Self::cull(gs, &main.vp, eye, vis::CAMERA, k, &mut shown, true, false) } else { vec![] };
 
         // the plane that mirrors: water in view first, else the floor
         let pl = Planes::new(&main.vp);
@@ -904,17 +912,24 @@ impl Renderer {
         let mut d_mirror = vec![];
         if let Some(y) = plane {
             let u = view_u(&f.cam, tan, glam::Vec2::ZERO, mw, mh, self.prev_mirror, Some(y), vec4(MAX_LIGHTS as f32, counts[1] as f32, 1.0, ng as f32));
-            d_mirror = Self::cull(gs, &u.vp, u.eye.truncate(), vis::REFLECT, u.rz.w * self.q.error * 2.0, &mut shown, false);
+            d_mirror = Self::cull(gs, &u.vp, u.eye.truncate(), vis::REFLECT, u.rz.w * self.q.error * 2.0, &mut shown, false, false);
             self.prev_mirror = u.cur;
             views.push((1, u));
         }
         // the CRT's camera, only when somebody can see the tube
         let tube = gs.has_screen.filter(|i| { let (c, r) = gs.bounds[*i]; pl.sees(c, r) });
         let mut d_mon = vec![];
-        if let (Some(_), Some(c)) = (tube, &inp.monitor) {
+        if let (Some(_), Some(m)) = (tube, &inp.monitor) {
+            let c = &m.cam;
+            // same room, other poses: whatever the monitor frame does not mention is as we see it
+            let moves: HashMap<&str, Affine3A> = m.moves.iter().map(|m| (m.0.as_str(), m.1)).collect();
+            let shows: HashMap<&str, u8> = m.shows.iter().map(|m| (m.0.as_str(), m.1)).collect();
+            gs.tape = gs.cpu.geo.items[..nd].iter().zip(&gs.pose).map(|(it, p)| (*moves.get(it.name.as_str()).unwrap_or(&p.0), *shows.get(it.name.as_str()).unwrap_or(&p.1))).collect();
+            let twins: Vec<InstU> = gs.tape.iter().zip(&gs.insts).map(|(p, i)| InstU { now: rows(&p.0), prev: rows(&p.0), ..*i }).collect();
+            self.gpu.queue.write_buffer(&gs.inst_buf, (gs.insts.len() * size_of::<InstU>()) as u64, cast_slice(&twins));
             let th = (c.fov * 0.5).tan();
             let u = view_u(c, vec2(th * 4.0 / 3.0, th), glam::Vec2::ZERO, MONITOR.0, MONITOR.1, Mat4::IDENTITY, None, vec4(0.0, counts[0] as f32, 1.0, 0.0));
-            d_mon = Self::cull(gs, &u.vp, c.pos, vis::CAMERA, u.rz.w * 2.0, &mut shown, false);
+            d_mon = Self::cull(gs, &u.vp, c.pos, vis::CAMERA, u.rz.w * 2.0, &mut shown, false, true);
             views.push((2, u));
         }
         // torch
@@ -923,7 +938,7 @@ impl Renderer {
         let torch_vp = persp(vec2(1.0, 1.0), 0.02, glam::Vec2::ZERO) * facing(f.torch.pos, f.torch.dir);
         let mut d_torch = vec![];
         if torch_on {
-            d_torch = Self::cull(gs, &torch_vp, f.torch.pos, vis::SHADOW, 2.0 / self.q.torch_map as f32 * self.q.error * 1.5, &mut shown, false);
+            d_torch = Self::cull(gs, &torch_vp, f.torch.pos, vis::SHADOW, 2.0 / self.q.torch_map as f32 * self.q.error * 1.5, &mut shown, false, false);
             views.push((3, shadow_view(torch_vp, f.torch.pos, 0.02)));
         }
         // lamps whose surroundings changed, a few per frame
@@ -971,7 +986,7 @@ impl Renderer {
                 gs.faces[layer] = face;
                 let sun = face.k.z > 0.5;
                 let err = if sun { 0.0 } else { 2.0 * face.k.y / gs.lamp_size as f32 * self.q.error * 1.5 };
-                jobs.push((layer, Self::cull(gs, &face.vp, l.pos, vis::SHADOW, err, &mut shown, false)));
+                jobs.push((layer, Self::cull(gs, &face.vp, l.pos, vis::SHADOW, err, &mut shown, false, false)));
                 views.push((FACE0 + layer, shadow_view(face.vp, l.pos, near)));
             }
         }
@@ -1005,9 +1020,10 @@ impl Renderer {
             q0: vec4(self.q.taps as f32, self.q.ssr as f32, self.q.ao as f32, self.q.fog as f32),
             q1: vec4(gs.lamp_size as f32, self.q.vpls.min(24) as f32, 9.0, 3.0),
             q2: vec4(inp.crt.0, if inp.monitor.is_some() { inp.crt.1 } else { 1.0 }, inp.exposure.0, inp.exposure.1),
+            q3: vec4(inp.exposure.2, if inp.raw { 1.0 } else { 0.0 }, f.cam.fov * 0.5, 0.0),
             look: Vec4::from_array(inp.look),
             out: vec4(size.0 as f32, size.1 as f32, inp.brightness, (0.5 / 24.0 / inp.dt.max(1e-3)).min(1.0)),
-            post: if inp.raw { Vec4::ZERO } else { vec4(inp.grain, 1.0, 0.4, 0.05) },
+            post: if inp.raw { Vec4::ZERO } else { vec4(inp.grain, 1.0, 0.42, 0.07) },
             ripple: [Vec4::ZERO; 8],
             vpl: [[Vec4::ZERO; 3]; 24],
         };
@@ -1102,9 +1118,6 @@ impl Renderer {
         self.full(enc, "fs_final", 0, gs, out, false, vec![tv(&ts.hist[new]), tv(&ts.bloom[0]), tv(&ts.vel), smp(&self.clamp), tv(&self.ev[new])]);
         self.t = Some(ts);
         self.prev_vp = main.cur;
-    }
-    pub fn exposure_view(&self) -> &TextureView {
-        &self.ev[1 - (self.frame & 1) as usize]
     }
 }
 

@@ -24,8 +24,22 @@ pub const PHASES: [&[&str]; 9] = [
     &["wait", "run"],
     &["roll", "sheet"],
 ];
-/// Extra visibility bit: only drawn on the CRT.
-pub const ON_TAPE: u8 = 16;
+/// Sounds a location may need, made before it starts.
+pub fn sounds(at: usize) -> Vec<Sfx> {
+    use Sfx::*;
+    let own: &[Sfx] = match CHAIN[at].0 {
+        "exterior" => &[RainOutside, Wind, Thunder, Drone, LampOn, DoorCreak, StepGrass],
+        "lobby" => &[RainInside, RoomTone, WheelSqueak, Stinger, DoorSlam],
+        "corridor" => &[CorridorTone, WaterDrips, TorchFlicker, LampOn, LampOff, DroneHigh, Stinger, SubDrop, Breath, DoorCreak],
+        "ward" => &[RainInside, RoomTone, Breath, BedCreak, SheetRustle, Whispers, ReverseSwell, SubDrop],
+        "hydro" => &[WaterDrips, RoomTone, WaterDrop, WaterRipple, Whispers, DroneHigh, TorchFlicker],
+        "twist" => &[CorridorTone, Drone, MetalGroan, ReverseSwell],
+        "dayroom" => &[RoomTone, TvStatic, DroneHigh, Gasp, SheetRustle, TvOff, Stinger, HeartBeat],
+        "chase" => &[CorridorTone, HeartBeat, Drone, LampBurst, ReverseSwell, Stinger, SubDrop],
+        _ => &[CleanHum, GurneyRoll, SheetPull],
+    };
+    [own, &[TorchClick, PaperFlutter, StepTile, StepWet, StepRun, BreathRun]].concat()
+}
 
 /// Patient index cards: location, name, admission, remarks.
 pub const CARDS: [(&str, &str, &str, &[&str]); 6] = [
@@ -53,9 +67,9 @@ fn body(tall: f32, hood: f32) -> Mesh {
 }
 /// Add what the game needs and the film does not: our own body for the CRT, a visitor, an index card.
 pub fn dress(set: &mut Set, name: &str) {
-    if set.object("me").is_none() {
+    if set.object("explorer").is_none() {
         let id = set.mesh(body(1.75, 1.0));
-        set.actor("me", id, Affine3A::IDENTITY).vis = vis::HIDDEN;
+        set.actor("explorer", id, Affine3A::IDENTITY).vis = vis::HIDDEN;
     }
     let shade = match set.object("figure") {
         Some(o) => o.mesh,
@@ -81,7 +95,9 @@ pub struct Out {
     /// Light levels in the water's reflection only.
     pub mirror: HashMap<String, f32>,
     pub ripple: Vec<(Vec3, f32, f32)>,
+    /// The closed-circuit camera, and what stands elsewhere, or only, in its picture.
     pub monitor: Option<Camera>,
+    pub tape: Vec<(String, Affine3A, u8)>,
     /// CRT gain and snow.
     pub crt: (f32, f32),
     pub fade: f32,
@@ -149,6 +165,11 @@ impl Cx<'_> {
     fn obj(&self, n: &str) -> Option<&Object> {
         self.s.set.object(n)
     }
+    /// Middle of a named object, wherever its mesh was modelled.
+    fn mid(&self, n: &str) -> Option<Vec3> {
+        let i = self.s.geo.items.iter().find(|i| i.name == n)?;
+        Some(i.xf.transform_point3(self.s.geo.meshes[i.mesh].mid))
+    }
     fn light(&self, n: &str) -> Option<&Light> {
         self.s.set.lights.iter().find(|l| l.name == n)
     }
@@ -159,9 +180,6 @@ impl Cx<'_> {
     }
     fn sees(&self, q: Vec3) -> bool {
         self.on_screen(q, -6.0) && !self.s.geo.bvh.blocked(self.p.eye(), q)
-    }
-    fn aims(&self, q: Vec3, deg: f32) -> bool {
-        self.p.fwd().angle_between(q - self.p.eye()) < deg.to_radians()
     }
     fn dist(&self, q: Vec3) -> f32 {
         let d = q - self.p.pos;
@@ -247,8 +265,11 @@ impl Stage {
         let drop = |p: Vec3| s.geo.bvh.hit(p, Vec3::NEG_Y, 3.0).filter(|h| h.n.y > 0.97);
         let along = |k: f32| self.spawn.0.lerp(self.exit, k);
         let Some(r) = reach else {
-            let p = along(0.55) + Vec3::Y * 1.2;
-            return s.geo.bvh.hit(p, Vec3::NEG_Y, 4.0).map_or(p, |h| h.p + h.n * 0.004);
+            // beside the way, on whatever is the floor there
+            let p = along(0.55);
+            let up = up_at(s, p.z);
+            let p = vec3(p.x, 1.6, p.z) + up.cross(self.axis) * 0.7;
+            return s.geo.bvh.hit(p, -up, 4.0).map_or(p, |h| h.p + h.n * 0.004);
         };
         let cells: Vec<Vec3> = r.cells().filter(|c| c.distance(self.spawn.0) > 2.5 && c.distance(self.exit) > 1.5).collect();
         let mut best = (f32::MIN, along(0.6));
@@ -292,13 +313,13 @@ impl Stage {
     fn show(&mut self, n: &str, v: u8) {
         self.out.shows.insert(n.into(), v);
     }
-    /// Swing a door leaf by `a` radians, away from a point.
-    fn swing(&mut self, cx: &Cx, n: &str, a: f32, from: Vec3) -> bool {
-        let Some(o) = cx.obj(n) else { return false };
-        let tip = |s: f32| (o.xf * Affine3A::from_rotation_y(s)).transform_point3(vec3(0.8, 0.0, 0.0)).distance(from);
-        let s = if tip(0.6) > tip(-0.6) { a } else { -a };
-        self.out.moves.insert(n.into(), o.xf * Affine3A::from_rotation_y(s));
-        true
+    /// Swing a door leaf on its hinge by `a` radians towards direction `to`, from where the set hung it.
+    fn swing(&mut self, cx: &Cx, n: &str, a: f32, to: Vec3) {
+        let Some(i) = cx.s.geo.items.iter().find(|i| i.name == n) else { return };
+        let mid = cx.s.geo.meshes[i.mesh].mid * vec3(1.0, 0.0, 1.0);
+        let tip = |s: f32| i.xf.transform_vector3(Quat::from_rotation_y(s) * mid).dot(to);
+        let s = if tip(0.4) > tip(-0.4) { a } else { -a };
+        self.out.moves.insert(n.into(), i.xf * Affine3A::from_rotation_y(s));
     }
     /// A person-shaped thing standing on the floor at `p`, facing `to`.
     fn stand(&mut self, cx: &Cx, n: &str, p: Vec3, to: Vec3, v: u8) {
@@ -342,8 +363,7 @@ impl Stage {
             _ => self.clean(cx),
         }
         if let Some((_, p)) = self.card {
-            let up = if cx.s.name == "twist" { cx.s.geo.bvh.hit(p + (self.axis_point(p) - p).normalize_or(Vec3::Y) * 0.2, (p - self.axis_point(p)).normalize_or(Vec3::NEG_Y), 0.5).map_or(Vec3::Y, |h| h.n) } else { Vec3::Y };
-            let rot = Quat::from_rotation_arc(Vec3::Y, up) * Quat::from_rotation_y(self.at as f32 * 1.3 + 0.4);
+            let rot = Quat::from_rotation_arc(Vec3::Y, up_at(cx.s, p.z)) * Quat::from_rotation_y(self.at as f32 * 1.3 + 0.4);
             self.out.moves.insert("card".into(), Affine3A::from_rotation_translation(rot, p));
             self.show("card", vis::ALL);
         }
@@ -363,10 +383,7 @@ impl Stage {
         let win = cx.light("window_lit").map(|l| l.pos);
         self.level("window_lit", 0.0);
         self.show("figure", vis::HIDDEN);
-        let door = match (cx.obj("door_front_l"), cx.obj("door_front_r")) {
-            (Some(a), Some(b)) => Vec3::from(a.xf.translation + b.xf.translation) * 0.5,
-            _ => self.exit,
-        };
+        let door = cx.mid("door_front_l").zip(cx.mid("door_front_r")).map_or(self.exit, |(a, b)| (a + b) * 0.5);
         let door = vec3(door.x, self.exit.y, door.z);
         let d = cx.dist(door);
         match self.phase {
@@ -399,8 +416,8 @@ impl Stage {
             }
             _ => {
                 let a = smoothstep(0.0, 3.6, if self.phase == "doors" { self.pt } else { 9.0 }) * 1.25;
-                self.swing(cx, "door_front_l", a, cx.p.pos + Vec3::Y);
-                self.swing(cx, "door_front_r", a * 0.93, cx.p.pos + Vec3::Y);
+                self.swing(cx, "door_front_l", a, self.axis);
+                self.swing(cx, "door_front_r", a * 0.7, self.axis);
                 if self.phase == "doors" && self.pt > 2.2 {
                     self.go("open");
                 }
@@ -418,6 +435,10 @@ impl Stage {
         cx.snd.keep(Sfx::RoomTone, 0.7, None, 2.0);
         let chair = cx.obj("wheelchair").map(|o| (o.xf, Vec3::from(o.xf.translation)));
         let c = chair.map_or(self.exit, |c| c.1);
+        // the way in stands open until it does not
+        let a = 1.3 * if self.phase == "open" { smoothstep(0.14, 0.0, self.pt) } else { 1.0 };
+        self.swing(cx, "door_front_l", a, self.axis);
+        self.swing(cx, "door_front_r", a * 0.7, self.axis);
         if let Some((x, p)) = chair {
             // it only moves while nobody is watching
             let front = x.transform_vector3(Vec3::Z);
@@ -454,7 +475,7 @@ impl Stage {
                     }
                     if self.look > 0.5 && cx.on_screen(p, -20.0) || self.pt > 14.0 {
                         cx.snd.play(Sfx::Stinger, 0.5);
-                        cx.snd.play_at(Sfx::DoorSlam, 3.0, self.spawn.0 + Vec3::Y);
+                        cx.snd.play_at(Sfx::DoorSlam, 3.0, cx.mid("door_front_l").unwrap_or(self.spawn.0 + Vec3::Y));
                         self.go("open");
                     }
                 }
@@ -475,7 +496,7 @@ impl Stage {
         } else {
             self.out.goal = cx.p.pos;
             if self.near_exit(cx, 1.6) {
-                self.out.hint = "It will not open.";
+                self.out.hint = "Something is rolling behind you.";
             }
         }
     }
@@ -493,7 +514,7 @@ impl Stage {
         cx.snd.keep(Sfx::WaterDrips, 0.4, None, 2.0);
         self.show("figure", vis::HIDDEN);
         let k = self.progress(cx);
-        let ajar = cx.obj("door_ajar").map(|o| o.xf.transform_point3(vec3(0.45, 0.0, 0.0)));
+        let ajar = cx.mid("door_ajar").map(|m| vec3(m.x, self.spawn.0.y, m.z));
         // once the figure is out, the lamps belong to it
         if !matches!(self.phase, "walk" | "open") {
             self.all_lamps(0.0);
@@ -578,7 +599,9 @@ impl Stage {
                 self.out.goal = a;
             }
             let o = if self.phase == "open" { smoothstep(0.0, 3.5, self.pt) * 1.1 } else { 0.0 };
-            self.swing(cx, "door_ajar", o, cx.p.pos + Vec3::Y);
+            // out into the corridor, whichever wall it is in
+            let across = self.axis_point(a) - a;
+            self.swing(cx, "door_ajar", o, vec3(across.x, 0.0, across.z));
             if self.phase == "open" && self.pt > 1.5 && cx.dist(a) < 1.15 {
                 self.ended = Some(End::Next);
             }
@@ -602,17 +625,21 @@ impl Stage {
     fn ward(&mut self, cx: &mut Cx) {
         cx.snd.keep(Sfx::RainInside, 0.6, None, 2.0);
         cx.snd.keep(Sfx::RoomTone, 0.6, None, 2.0);
-        let bed = cx.obj("cover_body").map(|o| (o.xf, Vec3::from(o.xf.translation)));
-        let b = bed.map_or(self.spawn.0.lerp(self.exit, 0.5), |b| b.1);
+        let bed = cx.s.geo.items.iter().find(|i| i.name == "cover_body").map(|i| (i.xf, cx.s.geo.meshes[i.mesh].mid, cx.s.geo.meshes[i.mesh].lo.y));
+        let b = bed.map_or(self.spawn.0.lerp(self.exit, 0.5), |b| b.0.transform_point3(b.1));
+        let b = vec3(b.x, self.spawn.0.y, b.z);
+        // the other ward is not there until something creaks
+        self.show("ceiling_ward", if matches!(self.phase, "walk" | "breath") { vis::HIDDEN } else { vis::ALL });
         let gone = matches!(self.phase, "flat" | "open");
         self.show("cover_body", if gone { vis::HIDDEN } else { vis::ALL });
         self.show("cover_flat", if gone { vis::ALL } else { vis::HIDDEN });
         let near = cx.dist(b);
-        if let Some((x, _)) = bed {
+        if let Some((x, mid, low)) = bed {
             // it breathes, until you are close enough to hear that it has stopped
             let k = if self.phase == "walk" { 1.0 } else { smoothstep(1.2, 0.0, self.pt + (self.phase != "breath") as u32 as f32 * 9.0) };
             let s = 1.0 + 0.045 * k * (0.5 - 0.5 * (self.t * 1.55).cos());
-            self.out.moves.insert("cover_body".into(), x * Affine3A::from_scale(vec3(1.0, s, 1.0 + (s - 1.0) * 0.2)));
+            let foot = vec3(mid.x, low, mid.z);
+            self.out.moves.insert("cover_body".into(), x * Affine3A::from_translation(foot) * Affine3A::from_scale(vec3(1.0, s, 1.0 + (s - 1.0) * 0.2)) * Affine3A::from_translation(-foot));
         }
         let up = cx.p.pos + self.axis * 0.8 + Vec3::Y * 4.0;
         match self.phase {
@@ -685,7 +712,7 @@ impl Stage {
     fn hydro(&mut self, cx: &mut Cx) {
         cx.snd.keep(Sfx::WaterDrips, 0.9, None, 2.0);
         cx.snd.keep(Sfx::RoomTone, 0.7, None, 2.0);
-        let pool = cx.obj("tub_water").map(|o| Vec3::from(o.xf.translation)).or_else(|| {
+        let pool = cx.mid("tub_water").or_else(|| {
             let c = self.spawn.0.lerp(self.exit, 0.5);
             cx.s.geo.water.iter().map(|w| (w.lo + w.hi) * 0.5).min_by(|a, b| a.distance(c).total_cmp(&b.distance(c)))
         });
@@ -701,6 +728,9 @@ impl Stage {
             } else {
                 self.show(n, if deep { vis::MIRROR_ONLY } else { vis::HIDDEN });
             }
+        }
+        for l in cx.s.set.lights.iter().filter(|l| l.name.starts_with("mirror_")) {
+            self.out.mirror.insert(l.name.clone(), 0.0);
         }
         self.out.gaze = Some(w);
         match self.phase {
@@ -725,18 +755,23 @@ impl Stage {
                 }
             }
             "reflect" => {
-                self.out.goal = cx.p.pos;
+                if near > 1.9 {
+                    self.out.goal = w;
+                } else {
+                    self.out.goal = cx.p.pos;
+                }
                 if cx.on_screen(w, -8.0) {
                     self.look += cx.dt;
                 }
                 // in the water the lamps are on
                 let v = smoothstep(0.3, 3.0, self.look);
+                let own = cx.s.set.lights.iter().any(|l| l.name.starts_with("mirror_"));
                 for l in &cx.s.set.lights {
-                    if !matches!(l.kind, LightKind::Sun { .. }) {
+                    if !matches!(l.kind, LightKind::Sun { .. }) && (!own || l.name.starts_with("mirror_")) {
                         self.out.mirror.insert(l.name.clone(), v * l.level.max(1.0));
                     }
                 }
-                self.out.torch = 1.0 - 0.65 * v;
+                self.out.torch = 1.0 - 0.9 * v;
                 if self.look > 6.5 || self.pt > 25.0 {
                     cx.snd.play(Sfx::TorchFlicker, 1.0);
                     cx.snd.play_at(Sfx::WaterRipple, 2.0, w);
@@ -805,7 +840,8 @@ impl Stage {
         }
         self.out.fov = 66.0 + 26.0 * pull;
         self.out.glitch = 0.06 * pull;
-        for n in ["door_end", "door_exit_l", "door_exit_r"] {
+        self.level("end_light", smoothstep(0.12, 0.4, k));
+        for n in ["end_door", "door_exit_l", "door_exit_r"] {
             if let Some(o) = cx.obj(n) {
                 self.out.moves.insert(n.into(), Affine3A::from_translation(self.axis * 7.0 * pull) * o.xf);
             }
@@ -830,14 +866,21 @@ impl Stage {
         cx.snd.keep(Sfx::TvStatic, if on { 0.9 } else { 0.0 }, Some(tv), 0.05);
         let tl = if on { 0.85 + 0.25 * wobble(self.t * 9.0, 60) * if self.calm { 0.3 } else { 1.0 } } else { 0.0 };
         self.level("tv", tl);
-        // the set films us from behind
-        let back = -cx.p.ahead();
+        // the set films us from behind: from the corner of the room if there is a place for a camera
         let head = cx.p.pos + Vec3::Y * 1.75;
-        let room = cx.s.geo.bvh.hit(head, back, 3.4).map_or(3.2, |h| h.t - 0.2).max(0.4);
-        let me = world::geom::at_yaw(cx.p.pos.x, cx.p.pos.y, cx.p.pos.z, yaw_to(cx.p.ahead()));
-        self.out.moves.insert("me".into(), me);
-        self.show("me", ON_TAPE);
-        self.out.monitor = on.then(|| Camera::look(head + back * room + Vec3::Y * 0.45, head - back * 1.5 - Vec3::Y * 0.35, 56.0));
+        let (cam, back) = match cx.s.set.find_mark("monitor") {
+            Some((c, _)) => (Camera::look(c, head.lerp(tv, 0.25) - Vec3::Y * 0.6, 58.0), vec3(c.x - head.x, 0.0, c.z - head.z).normalize_or(self.axis * -1.0)),
+            None => {
+                let back = -cx.p.ahead();
+                let room = cx.s.geo.bvh.hit(head, back, 3.4).map_or(3.2, |h| h.t - 0.2).max(0.4);
+                (Camera::look(head + back * room + Vec3::Y * 0.45, head - back * 1.5 - Vec3::Y * 0.35, 56.0), back)
+            }
+        };
+        let room = (vec2(cam.pos.x - head.x, cam.pos.z - head.z).length() * 0.8).min(5.0);
+        // the explorer's mesh looks along -Z, as a camera does
+        let me = world::geom::at_yaw(cx.p.pos.x, cx.p.pos.y, cx.p.pos.z, yaw_to(-cx.p.ahead()));
+        self.out.tape.push(("explorer".into(), me, vis::ALL));
+        self.out.monitor = on.then_some(cam);
         self.out.crt = (22.0, 0.06);
         let near = cx.dist(tv);
         let on_tv = cx.on_screen(tv, -14.0);
@@ -845,7 +888,7 @@ impl Stage {
         self.out.goal = cx.p.pos;
         let shade = |s: &mut Self, cx: &Cx, d: f32| {
             let p = cx.p.pos + back * d;
-            s.stand(cx, "shade", p, cx.p.pos, ON_TAPE);
+            s.out.tape.push(("shade".into(), world::geom::at_yaw(p.x, cx.p.pos.y, p.z, yaw_to(-back)), vis::ALL));
         };
         match self.phase {
             "enter" => {
@@ -862,7 +905,7 @@ impl Stage {
                 }
                 if self.look > 2.2 {
                     // first only a darker patch at the edge of the picture
-                    shade(self, cx, (room - 0.5).min(2.3) - smoothstep(2.2, 5.5, self.look) * 1.2);
+                    shade(self, cx, room - smoothstep(2.2, 5.0, self.look) * (room - 0.95));
                     cx.snd.keep(Sfx::DroneHigh, 0.6, None, 2.0);
                 }
                 if self.look > 5.0 || self.pt > 16.0 {
@@ -981,8 +1024,8 @@ impl Stage {
         cx.p.shake = smoothstep(6.0, 0.5, gap) * 0.7;
         self.out.glitch = smoothstep(2.5, 0.3, gap) * 0.25;
         let open = smoothstep(7.0, 2.0, cx.dist(self.exit)) * 1.3;
-        self.swing(cx, "door_exit_l", open, cx.p.pos + Vec3::Y);
-        self.swing(cx, "door_exit_r", open, cx.p.pos + Vec3::Y);
+        self.swing(cx, "door_exit_l", open, self.axis);
+        self.swing(cx, "door_exit_r", open, self.axis);
         self.out.white = smoothstep(4.0, 1.0, cx.dist(self.exit)) * 0.6;
         if self.near_exit(cx, 1.3) {
             cx.snd.play(Sfx::ReverseSwell, 0.8);
@@ -1000,10 +1043,9 @@ impl Stage {
         cx.snd.keep(Sfx::GurneyRoll, if self.phase == "roll" { 0.8 } else { 0.0 }, None, 0.6);
         cx.p.pace = 0.0;
         self.out.torch = 0.0;
-        self.show("me", vis::HIDDEN);
         // the player is cargo now
-        let s = (self.t * 1.15).min(self.len * 0.9);
-        cx.p.pos = self.spawn.0 + self.axis * s + Vec3::Y * (0.95 - EYE + 0.004 * (self.t * 21.0).sin());
+        let s = (self.t * 1.6).min(self.len * 0.9);
+        cx.p.pos = self.spawn.0 + self.axis * s + Vec3::Y * (1.02 - EYE + 0.004 * (self.t * 21.0).sin());
         self.out.fov = 74.0;
         self.out.white = smoothstep(1.8, 0.0, self.t);
         self.out.fade = 1.0;
@@ -1015,13 +1057,12 @@ impl Stage {
             }
         } else {
             let k = smoothstep(0.0, 1.7, self.pt);
-            if let Some(o) = cx.obj("sheet") {
+            if let Some(o) = cx.obj("lens_sheet") {
                 // over the lens from the feet up
-                let eye = cx.p.eye();
                 let mut x = o.xf;
-                x.translation = (eye + Vec3::Y * 0.12 + self.axis * (1.8 * (1.0 - k))).into();
-                self.out.moves.insert("sheet".into(), x);
-                self.show("sheet", vis::ALL);
+                x.translation = (cx.p.eye() + self.axis * (2.75 * (1.0 - k))).into();
+                self.out.moves.insert("lens_sheet".into(), x);
+                self.show("lens_sheet", vis::ALL);
             }
             self.out.white = k * 0.86;
             self.out.fade = smoothstep(3.6, 2.2, self.pt);

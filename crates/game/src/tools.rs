@@ -87,11 +87,14 @@ pub fn shot(a: &[String]) {
     let mut f = FrameIn::new(frame);
     f.mirror_levels = pairs("mirror=");
     if a.get("mon").is_some() {
-        f.monitor = Some(Camera::look(a.v3("mon", Vec3::ZERO), a.v3("monat", Vec3::NEG_Z), 60.0));
+        let mut m = f.frame.clone();
+        m.cam = Camera::look(a.v3("mon", Vec3::ZERO), a.v3("monat", Vec3::NEG_Z), 60.0);
+        m.shows.extend(pairs("tape=").into_iter().map(|(n, v)| (n, v as u8)));
+        f.monitor = Some(Box::new(m));
     }
     f.exposure = match a.get("ev") {
-        Some(_) => (a.num("ev", 1.0), a.num("ev", 1.0)),
-        None => (0.3, 4.0),
+        Some(_) => (a.num("ev", 1.0), a.num("ev", 1.0), 0.11),
+        None => (0.3, 4.0, 0.11),
     };
     f.grain = a.num("grain", 0.0);
     f.raw = a.num("raw", 0.0) > 0.0;

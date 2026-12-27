@@ -1,5 +1,6 @@
 //! Sound front end: loops that fade, one-shots, pan, gain and distance, over cpal or WebAudio.
-//! Swap `SYNTH` for the audio crate's `synth` when it arrives.
+//! To plug in the audio crate: `const SYNTH: Synth = |s, d, k| { let x = audio::synth(s, d, k); (x.l, x.r) };`
+//! and `SEAMLESS = true`.
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 use world::film::Sfx;
@@ -8,10 +9,12 @@ use world::*;
 /// Makes a sound: left and right at 48 kHz. `dur` is only used by loops.
 pub type Synth = fn(Sfx, f32, u32) -> (Vec<f32>, Vec<f32>);
 pub const SYNTH: Synth = stub;
+/// Loops from `SYNTH` already repeat without a seam.
+const SEAMLESS: bool = false;
 const RATE: f32 = 48000.0;
 /// Length of loops, seconds, and of the seam where the end melts into the beginning.
 const LOOP: f32 = 14.0;
-const SEAM: f32 = 1.5;
+const SEAM: f32 = if SEAMLESS { 0.0 } else { 1.5 };
 
 pub struct Clip {
     pub l: Vec<f32>,
@@ -49,10 +52,15 @@ pub fn caption(s: Sfx) -> Option<&'static str> {
     })
 }
 
-fn make(sfx: Sfx) -> Clip {
+/// A sound and which of its recordings: steps come in several so that walking does not tick.
+type Take = (Sfx, u8);
+fn takes(s: Sfx) -> u8 {
+    if matches!(s, Sfx::StepGrass | Sfx::StepWet | Sfx::StepTile | Sfx::StepRun) { 5 } else { 1 }
+}
+fn make((sfx, take): Take) -> Clip {
     let lp = is_loop(sfx);
-    let (mut l, mut r) = SYNTH(sfx, if lp { LOOP + SEAM } else { 0.0 }, sfx as u32 + 1);
-    if lp {
+    let (mut l, mut r) = SYNTH(sfx, if lp { LOOP + SEAM } else { 0.0 }, sfx as u32 * 16 + take as u32 + 1);
+    if lp && !SEAMLESS {
         for c in [&mut l, &mut r] {
             let n = c.len();
             let s = ((SEAM * RATE) as usize).min(n / 3);
@@ -77,6 +85,7 @@ trait Out {
 struct Voice {
     id: u32,
     sfx: Sfx,
+    take: u8,
     gain: f32,
     at: Option<Vec3>,
     pan: f32,
@@ -88,16 +97,16 @@ struct Voice {
 
 pub struct Sound {
     out: Option<Box<dyn Out>>,
-    clips: HashMap<Sfx, Arc<Clip>>,
-    waiting: HashSet<Sfx>,
-    queue: VecDeque<Sfx>,
+    clips: HashMap<Take, Arc<Clip>>,
+    waiting: HashSet<Take>,
+    queue: VecDeque<Take>,
     voices: Vec<Voice>,
     next: u32,
     ear: (Vec3, Vec3),
     /// Captions since last asked.
     pub said: Vec<&'static str>,
     #[cfg(not(target_arch = "wasm32"))]
-    maker: Option<(std::sync::mpsc::Sender<Sfx>, std::sync::mpsc::Receiver<(Sfx, Clip)>)>,
+    maker: Option<(std::sync::mpsc::Sender<Take>, std::sync::mpsc::Receiver<(Take, Clip)>)>,
 }
 impl Sound {
     pub fn new() -> Sound {
@@ -112,14 +121,16 @@ impl Sound {
     pub fn ready(&self) -> bool {
         self.out.is_some()
     }
-    fn need(&mut self, s: Sfx) {
+    fn need(&mut self, s: Take) {
         if self.out.is_some() && !self.clips.contains_key(&s) && self.waiting.insert(s) {
             self.queue.push_back(s);
         }
     }
     /// Synthesise ahead of time.
     pub fn prepare(&mut self, list: &[Sfx]) {
-        list.iter().for_each(|s| self.need(*s));
+        for s in list {
+            (0..takes(*s)).for_each(|k| self.need((*s, k)));
+        }
     }
     /// Clips still to be made.
     pub fn pending(&self) -> usize {
@@ -130,12 +141,14 @@ impl Sound {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let (tx, rx) = self.maker.get_or_insert_with(|| {
-                let (tx, jobs) = std::sync::mpsc::channel::<Sfx>();
+                let (tx, jobs) = std::sync::mpsc::channel::<Take>();
                 let (done, rx) = std::sync::mpsc::channel();
                 std::thread::spawn(move || jobs.iter().all(|s| done.send((s, make(s))).is_ok()));
                 (tx, rx)
             });
-            self.queue.drain(..).for_each(|s| drop(tx.send(s)));
+            for s in self.queue.drain(..) {
+                let _ = tx.send(s);
+            }
             let done: Vec<_> = rx.try_iter().collect();
             for (s, c) in done {
                 self.waiting.remove(&s);
@@ -152,10 +165,13 @@ impl Sound {
         if let Some(c) = caption(sfx) {
             self.said.push(c);
         }
-        self.need(sfx);
         let id = self.next;
         self.next += 1;
-        self.voices.push(Voice { id, sfx, gain, at, pan: 0.0, fade, playing: false, left: if is_loop(sfx) { f32::MAX } else { 0.5 } });
+        // never the same recording twice running
+        let n = takes(sfx) as u32;
+        let take = (id * 7 / 2 % n) as u8;
+        self.need((sfx, take));
+        self.voices.push(Voice { id, sfx, take, gain, at, pan: 0.0, fade, playing: false, left: if is_loop(sfx) { f32::MAX } else { 0.5 } });
     }
     /// One-shot in the listener's head.
     pub fn play(&mut self, sfx: Sfx, gain: f32) {
@@ -207,7 +223,7 @@ impl Sound {
         for i in 0..self.voices.len() {
             let (g, p) = self.mix(&self.voices[i]);
             let v = &mut self.voices[i];
-            match self.clips.get(&v.sfx) {
+            match self.clips.get(&(v.sfx, v.take)) {
                 Some(c) if !v.playing => {
                     v.playing = true;
                     if !c.looped {

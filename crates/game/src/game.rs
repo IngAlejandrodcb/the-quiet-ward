@@ -61,9 +61,6 @@ pub struct Game {
     pub blind: bool,
     /// Mouse-look is on although the pointer could not be locked.
     pub loose: bool,
-    /// Browser pointer-lock bookkeeping.
-    pub had_lock: bool,
-    pub lock_wait: u32,
     menu: usize,
     t: f32,
     time: f32,
@@ -108,8 +105,6 @@ impl Game {
             adapt: true,
             blind: false,
             loose: false,
-            had_lock: false,
-            lock_wait: 0,
             menu: 0,
             t: 0.0,
             time: 0.0,
@@ -463,7 +458,10 @@ impl Game {
     fn play(&mut self, i: &Input, dt: f32) -> Option<(String, FrameIn)> {
         if let Some(at) = self.waiting {
             self.want(CHAIN[at].1);
-            if self.scenes.contains_key(CHAIN[at].1) {
+            self.snd.prepare(&sounds(at));
+            // the browser makes sounds on the same thread, so not during play
+            let quiet = cfg!(not(target_arch = "wasm32")) || self.snd.pending() == 0;
+            if quiet && self.scenes.contains_key(CHAIN[at].1) {
                 self.enter(at);
             } else {
                 if self.t > 0.6 {
@@ -586,7 +584,15 @@ impl Game {
             fog_mul: 1.0,
         };
         let mut f = FrameIn::new(frame);
-        f.monitor = o.monitor;
+        f.monitor = o.monitor.map(|cam| {
+            let mut m = f.frame.clone();
+            m.cam = cam;
+            for (n, x, v) in &o.tape {
+                m.moves.push((n.clone(), *x));
+                m.shows.push((n.clone(), *v));
+            }
+            Box::new(m)
+        });
         f.crt = o.crt;
         f.mirror_levels = o.mirror.iter().map(|m| (m.0.clone(), *m.1)).collect();
         let (mut fade, mut white) = (o.fade, o.white);
@@ -603,7 +609,8 @@ impl Game {
         }
         f.look = [1.0, fade, white, o.glitch];
         // the eye adapts, but not enough to make the dark safe
-        f.exposure = if CHAIN[st.at].0 == "clean" { (0.3, 1.2) } else { (0.6, 2.6) };
+        f.exposure = eye_limits(CHAIN[st.at].1);
+        f.exposure.1 *= 0.7;
         f
     }
     fn hud(&mut self, st: &Stage, aim: bool, dt: f32) {
@@ -703,7 +710,13 @@ impl Game {
         // hold until the shot (and in the browser every shot) can be shown
         let shot = film::at(self.film_t);
         let missing = |g: &Self, s: &str| !s.is_empty() && !g.scenes.contains_key(s);
-        let ready = if cfg!(target_arch = "wasm32") && self.film_t == 0.0 { !self.loader.busy() } else { !missing(self, shot.set) && !missing(self, film::at(self.film_t + 0.5).set) };
+        if self.film_t == 0.0 {
+            let mut s: Vec<Sfx> = film::cues().iter().map(|c| c.sfx).collect();
+            s.sort_unstable_by_key(|s| *s as u32);
+            s.dedup();
+            self.snd.prepare(&s);
+        }
+        let ready = if cfg!(target_arch = "wasm32") && self.film_t == 0.0 { !self.loader.busy() && self.snd.pending() == 0 } else { !missing(self, shot.set) && !missing(self, film::at(self.film_t + 0.5).set) };
         if !ready {
             self.want(shot.set);
             self.progress(1.0);
@@ -741,11 +754,22 @@ impl Game {
         }
         let mut f = FrameIn::new(shot.frame);
         f.monitor = shot.monitor;
+        f.crt.1 = shot.snow.max(l.glitch * 0.8);
         f.look = [l.exposure, l.fade, l.white, l.glitch];
-        f.exposure = (0.3, 4.0);
+        f.exposure = eye_limits(shot.set);
         f.cut = (shot.cut, shot.set) != self.film_cut;
         self.film_cut = (shot.cut, shot.set);
         Some((shot.set.to_string(), f))
+    }
+}
+
+/// Automatic exposure of a set: least, most, target average. The film's values (tracer/src/post.rs, `Eye::limits`).
+fn eye_limits(set: &str) -> (f32, f32, f32) {
+    match set {
+        "clean" => (0.3, 2.2, 0.20),
+        "exterior" => (0.8, 4.5, 0.10),
+        "dayroom" | "hydro" | "ward" => (0.8, 4.0, 0.105),
+        _ => (0.6, 4.0, 0.11),
     }
 }
 
