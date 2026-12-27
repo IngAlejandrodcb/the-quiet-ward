@@ -87,6 +87,28 @@ impl Mesh {
             v.p = p;
         }
     }
+    /// Cut every triangle of material `m` into four, `times` over. A bend applied afterwards then shows no facets.
+    pub fn finer(&mut self, m: M, times: u32) {
+        for _ in 0..times {
+            let mut mid = HashMap::new();
+            for k in 0..self.t.len() {
+                if self.m[k] != m {
+                    continue;
+                }
+                let [a, b, c] = self.t[k];
+                let [d, e, f] = [(a, b), (b, c), (c, a)].map(|(i, j)| {
+                    *mid.entry((i.min(j), i.max(j))).or_insert_with(|| {
+                        let (p, q) = (self.v[i as usize], self.v[j as usize]);
+                        self.vert((p.p + q.p) * 0.5, (p.n + q.n).normalize_or(p.n), (p.uv + q.uv) * 0.5)
+                    })
+                });
+                self.t[k] = [d, e, f];
+                for t in [[a, d, f], [d, b, e], [f, e, c]] {
+                    self.tri(t[0], t[1], t[2], m);
+                }
+            }
+        }
+    }
     /// Recompute normals. Vertices at the same position whose faces meet at less than
     /// `angle_deg` share a smooth normal; sharper edges are split.
     pub fn smooth(&mut self, angle_deg: f32) {

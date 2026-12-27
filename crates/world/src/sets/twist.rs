@@ -66,6 +66,8 @@ pub fn build() -> Set {
         let p = warp(vec3(0.0, super::corridor::H, z) + fittings::LAMP_BULB);
         s.light(&name, LightKind::Point { radius: 0.03 }, p, Vec3::NEG_Y, WARM, 0.10);
     }
+    // light grazes the wound floor, and would trace each flat piece of it
+    m.finer(M::Lino, 3);
     m.deform(warp);
     s.place(m, Affine3A::IDENTITY);
     // glass was hung straight: wind it too
