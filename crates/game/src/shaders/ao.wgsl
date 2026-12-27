@@ -36,6 +36,7 @@ fn place(px: vec2i) -> vec3f {
         var hc = vec2f(-1.0);
         for (var side = 0; side < 2; side++) {
             let sg = select(1.0, -1.0, side == 1);
+            var h = -1.0;
             for (var k = 0; k < steps; k++) {
                 let u = (f32(k) + j1) / f32(steps);
                 let o = dir * sg * (1.0 + rpx * u * u);
@@ -43,8 +44,9 @@ fn place(px: vec2i) -> vec3f {
                 let l2 = dot(q, q);
                 let c = dot(q, v) / sqrt(l2 + 1e-9);
                 let fall = sat(1.6 - l2 / (radius * radius) * 1.6);
-                hc[side] = max(hc[side], mix(-1.0, c, fall));
+                h = max(h, mix(-1.0, c, fall));
             }
+            if (side == 0) { hc.x = h; } else { hc.y = h; }
         }
         var h1 = acos(clamp(hc.x, -1.0, 1.0));
         var h0 = -acos(clamp(hc.y, -1.0, 1.0));

@@ -8,6 +8,8 @@ use crate::*;
 use std::f32::consts::PI;
 
 pub const TUB: Vec3 = vec3(0.0, 0.0, -6.0);
+/// Where the way out is, along the far wall.
+const OUT: f32 = 1.6;
 
 pub fn build() -> Set {
     let mut s = Set::new(Env { fog: 0.030, dust: 0.4, fog_tint: vec3(0.8, 0.95, 0.9), ..Env::default() });
@@ -19,7 +21,7 @@ pub fn build() -> Set {
     let wins = [hole(-3.2, 2.05, 1.3, 0.9), hole(0.0, 2.05, 1.3, 0.9), hole(3.2, 2.05, 1.3, 0.9)];
     r.wall(&mut s, &mut m, Left, &bands, &[], 0.24);
     r.wall(&mut s, &mut m, Right, &bands, &[], 0.24);
-    r.wall(&mut s, &mut m, Far, &bands, &wins, fittings::REVEAL);
+    r.wall(&mut s, &mut m, Far, &bands, &[wins[0], wins[1], ward_door_hole(OUT), wins[2]], fittings::REVEAL);
     r.wall(&mut s, &mut m, Near, &bands, &door, 0.24);
     floor(&mut m, (r.x0, r.x1), (0.0, -r.len), 0.0, M::FloorTile);
     ceiling(&mut m, (r.x0, r.x1), (0.0, -r.len), r.h, M::Ceiling);
@@ -29,6 +31,18 @@ pub fn build() -> Set {
     for w in wins {
         hang_window(&mut s, &mut m, &r, Far, w, 2, true);
     }
+    // the way out: hung like any other door, but its leaf can move
+    let (w, h) = DOOR;
+    let f = r.on(Far, OUT, 0.0, -fittings::REVEAL * 0.5);
+    m.add(&fittings::door_frame(w, h, fittings::REVEAL), f);
+    void_behind(&mut m, r.on(Far, OUT, 0.0, 0.0), w, h, fittings::REVEAL - 0.02, 0.9);
+    let leaf = f * Affine3A::from_translation(fittings::door_hang(w, fittings::REVEAL));
+    let id = s.mesh(cache::mesh("ward door 0", || fittings::ward_door(0)));
+    s.actor("door_out", id, leaf);
+    let id = s.mesh(fittings::ward_door_glass(0));
+    s.actor("door_out_glass", id, leaf).vis = vis::NO_SHADOW;
+    let p = f.transform_point3(Vec3::ZERO);
+    s.solid(p - vec3(0.6, 0.0, 0.2), p + vec3(0.6, 2.2, 0.2));
     // tile cap and floor channel
     for side in [Left, Right, Far, Near] {
         let (c, l) = if matches!(side, Left | Right) { (-r.len * 0.5, r.len) } else { (0.0, 10.0) };
@@ -93,8 +107,8 @@ pub fn build() -> Set {
     m.add(&cache::mesh("rags 1", || debris::rags(1)), at(-1.6, 0.0, -7.6));
     m.add(&debris::broken_tiles(2.0, 1.4, 34, 3), at(-3.9, 0.0, -4.0));
     m.add(&debris::broken_tiles(1.6, 1.2, 22, 6), at(3.8, 0.0, -7.6));
-    m.add(&debris::plaster_rubble(0.6, 17), at(1.9, 0.0, -10.3));
-    m.add(&debris::ceiling_hole(0.8, 17), at(1.9, r.h, -9.9));
+    m.add(&debris::plaster_rubble(0.6, 17), at(-1.6, 0.0, -10.2));
+    m.add(&debris::ceiling_hole(0.8, 17), at(-1.6, r.h, -9.9));
     for x in [-2.6f32, 2.6] {
         m.add(&cache::mesh("ceiling lamp", fittings::ceiling_lamp), at(x, r.h, -3.2));
     }

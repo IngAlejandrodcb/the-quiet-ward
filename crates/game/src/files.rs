@@ -33,6 +33,14 @@ mod on {
         }
         Ok(js_sys::Uint8Array::new(&JsFuture::from(r.array_buffer()?).await?).to_vec())
     }
+    pub async fn sleep(ms: i32) {
+        let p = js_sys::Promise::new(&mut |go, _| {
+            if let Some(w) = web_sys::window() {
+                let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&go, ms);
+            }
+        });
+        let _ = JsFuture::from(p).await;
+    }
     /// Start fetching, unless it is already under way.
     pub fn ask(name: &str) {
         if GOT.with_borrow_mut(|g| g.contains_key(name) || g.insert(name.into(), None).is_some()) {
@@ -40,9 +48,13 @@ mod on {
         }
         let name = name.to_string();
         spawn_local(async move {
-            // a dropped connection deserves a second try
+            // connections drop and come back
             let mut r = get(&name).await;
-            if r.is_err() {
+            for k in 1..8 {
+                if r.is_ok() {
+                    break;
+                }
+                sleep(400 * k * k).await;
                 r = get(&name).await;
             }
             let r = r.map_err(|e| format!("{name}: {e:?}"));

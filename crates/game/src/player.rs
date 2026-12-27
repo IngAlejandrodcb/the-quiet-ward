@@ -242,7 +242,9 @@ impl Player {
                 self.base = (Quat::from_rotation_arc(self.up, n) * self.base).normalize();
                 self.up = n;
             }
-            let walked = p.distance(from);
+            // being lifted is not walking
+            let d = p - from;
+            let walked = (d - self.up * d.dot(self.up)).length();
             self.stride += walked / if run { 1.15 } else { 0.72 };
             if self.stride >= 1.0 {
                 self.stride -= 1.0;

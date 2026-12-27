@@ -13,11 +13,13 @@ cp -r out/web/data/*.ward out/web/data/tex "$d/data/"
 cat > "$d/Read me.txt" <<'T'
 THE QUIET WARD
 
-Double-click "The Quiet Ward". Keep the "data" folder beside it.
+Unzip everything first. Then double-click "The Quiet Ward", and keep the
+"data" folder beside it.
 
 W A S D  walk          Mouse  look
 Shift    run           F      torch
 E        read, take    Esc    pause and settings
+F11      window or full screen
 
 Needs Windows 10 or later and a graphics card with DirectX 12 or Vulkan.
 If it is slow, choose a lower quality in Settings.

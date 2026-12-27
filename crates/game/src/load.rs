@@ -162,7 +162,10 @@ impl Load {
                         self.idle = true;
                         return None;
                     }
-                    _ => TexSet::load(t),
+                    _ => {
+                        self.half = None;
+                        TexSet::load(t)
+                    }
                 };
                 need.remove(0);
                 self.fresh.push((t, set.clone()));
@@ -289,7 +292,14 @@ impl Loader {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn poll(&mut self, _ms: f32) {
         let Some((_, rx)) = &self.link else { return };
-        let msgs: Vec<Msg> = rx.try_iter().collect();
+        let mut msgs = vec![];
+        loop {
+            match rx.try_recv() {
+                Ok(m) => msgs.push(m),
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+                Err(_) => crate::fail("The rooms could not be loaded. The data files may be damaged: unzip the download again."),
+            }
+        }
         for m in msgs {
             match m {
                 Msg::Status(n, w, p) => self.status = Some((n, w, p)),

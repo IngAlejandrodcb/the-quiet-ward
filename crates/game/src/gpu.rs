@@ -1,6 +1,6 @@
 //! Thin helpers over wgpu.
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use wgpu::*;
 
 /// Validation and out-of-memory errors seen so far (the bot fails if there are any).
@@ -12,6 +12,8 @@ pub struct Gpu {
     pub name: String,
     /// Running on a CPU rasteriser.
     pub software: bool,
+    /// The device is gone; everything has to be made again.
+    pub lost: Arc<AtomicBool>,
 }
 
 pub const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -31,8 +33,18 @@ impl Gpu {
                 crate::log(&format!("GPU error: {e}"));
             }
         }));
+        let lost = Arc::new(AtomicBool::new(false));
+        let l = lost.clone();
+        dev.set_device_lost_callback(move |why, m| {
+            if !matches!(why, DeviceLostReason::Destroyed) {
+                crate::log(&format!("graphics device lost: {m}"));
+                l.store(true, Ordering::Relaxed);
+                #[cfg(target_arch = "wasm32")]
+                crate::web_state("The graphics device was lost. Reload the page to go on.");
+            }
+        });
         let software = info.device_type == DeviceType::Cpu;
-        Ok((Gpu { dev, queue, name: format!("{} ({:?})", info.name, info.backend), software }, ad))
+        Ok((Gpu { dev, queue, name: format!("{} ({:?})", info.name, info.backend), software, lost }, ad))
     }
     pub fn buffer(&self, label: &str, bytes: &[u8], usage: BufferUsages) -> Buffer {
         let size = (bytes.len().max(16) as u64).next_multiple_of(16);

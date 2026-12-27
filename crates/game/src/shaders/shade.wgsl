@@ -119,7 +119,7 @@ fn march(p: vec3f, r: vec3f, jit: f32) -> March {
     let water = s.kind == 2u;
     if (water) { s.rough = 0.03; }
     var gain = spec_gain(s);
-    if (water) { gain = vec3f(0.02 + 0.98 * pow(1.0 - max(dot(s.n, s.v), 0.0), 5.0)); }
+    if (water) { gain = vec3f(0.02 + 0.98 * pow(1.0 - sat(dot(s.n, s.v)), 5.0)); }
     let j = ign(i.pos.xy, 2.0);
     // pick a facet; trimmed tail keeps the noise down
     let a = s.rough * s.rough;

@@ -40,6 +40,27 @@ impl Default for Settings {
     }
 }
 
+/// How the render scale follows the frame rate.
+struct Pace {
+    /// Seconds and pictures in the present window.
+    sum: f32,
+    n: f32,
+    /// Mean and scale when the present run of reductions began, and how many there were.
+    first: Option<(f32, f32)>,
+    steps: u32,
+    /// Fewer pixels did not help: something else sets the rate.
+    off: bool,
+    /// Do not climb back above this part of the full scale.
+    best: f32,
+    good: u32,
+    size: (f32, f32),
+}
+impl Default for Pace {
+    fn default() -> Self {
+        Pace { sum: 0.0, n: 0.0, first: None, steps: 0, off: false, best: 1.0, good: 0, size: (0.0, 0.0) }
+    }
+}
+
 pub struct Game {
     pub r: Renderer,
     pub mode: Mode,
@@ -75,7 +96,11 @@ pub struct Game {
     film_t: f32,
     film_cut: (u32, &'static str),
     film_loops: Vec<(Sfx, f32, f32)>,
-    pace: (f32, f32, f32),
+    pace: Pace,
+    /// Pictures a second the screen can show.
+    pub refresh: f32,
+    /// The browser waits for a click before it hands over the mouse.
+    pub unlocked: bool,
     pub trail: Vec<(usize, Vec<&'static str>)>,
 }
 
@@ -117,7 +142,9 @@ impl Game {
             film_t: 0.0,
             film_cut: (u32::MAX, ""),
             film_loops: vec![],
-            pace: (1.0 / 60.0, 0.0, 1.0),
+            pace: Pace::default(),
+            refresh: 60.0,
+            unlocked: false,
             trail: vec![],
         }
     }
@@ -159,16 +186,18 @@ impl Game {
         self.cut = true;
         self.waiting = None;
         self.leave = None;
+        self.reading = None;
         self.snd.hush(&[], 1.0);
         // the next room, and forget the ones behind
         if let Some(n) = CHAIN.get(at + 1) {
             self.want(n.1);
+            self.snd.prepare(&sounds(at + 1));
         }
         let keep: Vec<&str> = CHAIN[at..(at + 2).min(CHAIN.len())].iter().map(|c| c.1).collect();
         self.scenes.retain(|k, _| keep.contains(&k.as_str()));
     }
     fn want(&mut self, n: &str) {
-        if !self.scenes.contains_key(n) {
+        if !n.is_empty() && !self.scenes.contains_key(n) {
             self.loader.want(n);
         }
     }
@@ -186,6 +215,7 @@ impl Game {
 
     /// One frame: think, then draw into `out`.
     pub fn frame(&mut self, mut i: Input, dt: f32, size: (u32, u32), out: &TextureView) {
+        let real = dt;
         let dt = dt.clamp(0.001, 0.1);
         self.time += dt;
         self.t += dt;
@@ -196,7 +226,12 @@ impl Game {
         };
         // the browser has one thread: it builds rooms between rooms, and only fetches while someone is walking
         self.absorb(if idle { 40.0 } else if cfg!(target_arch = "wasm32") { 0.0 } else { 4.0 });
-        self.adapt_scale(dt);
+        if cfg!(target_arch = "wasm32") && idle && self.loader.busy() {
+            // building rooms, not drawing, takes the time
+            (self.pace.sum, self.pace.n) = (0.0, 0.0);
+        } else {
+            self.adapt_scale(real);
+        }
         i.look *= self.set.sens;
         if self.set.invert {
             i.look.y = -i.look.y;
@@ -245,24 +280,46 @@ impl Game {
         if !self.adapt || self.mode == Mode::Boot || self.waiting.is_some() {
             return;
         }
-        let (avg, since, best) = &mut self.pace;
-        *avg += (dt - *avg) * 0.03;
-        *since += dt;
-        let full = self.r.q.scale;
-        if *since > 2.0 && *avg > 1.0 / 50.0 && self.r.scale > 0.4 {
-            *best = (self.r.scale / full - 0.01).max(0.3);
-            self.r.scale = (self.r.scale * (1.0 / 58.0 / *avg).sqrt().clamp(0.75, 0.93)).max(0.4);
-            (*since, *avg) = (0.0, 1.0 / 60.0);
-        } else if *since > 12.0 && *avg < 1.0 / 57.0 && self.r.scale * 1.08 < full * *best {
-            self.r.scale *= 1.08;
-            *since = 0.0;
+        let (p, full) = (&mut self.pace, self.r.q.scale);
+        if p.size != (self.ui.w, self.ui.h) {
+            *p = Pace { size: (self.ui.w, self.ui.h), ..Pace::default() };
+        }
+        let dt = dt.clamp(0.001, 1.0);
+        // one long picture is a hitch, not a rate
+        if p.off || p.n > 8.0 && dt > 4.0 * p.sum / p.n {
+            return;
+        }
+        (p.sum, p.n) = (p.sum + dt, p.n + 1.0);
+        if p.sum < 2.0 {
+            return;
+        }
+        let mean = p.sum / p.n;
+        (p.sum, p.n) = (0.0, 0.0);
+        if mean > (1.15 / self.refresh.clamp(20.0, 60.0)).max(1.0 / 50.0) {
+            p.good = 0;
+            let first = *p.first.get_or_insert((mean, self.r.scale));
+            if (p.steps >= 3 || self.r.scale <= 0.4) && mean > first.0 * 0.93 {
+                self.r.scale = first.1;
+                p.off = true;
+            } else if self.r.scale > 0.4 {
+                p.steps += 1;
+                p.best = (self.r.scale / full - 0.01).max(0.3);
+                self.r.scale = (self.r.scale * (1.0 / 58.0 / mean).sqrt().clamp(0.75, 0.93)).max(0.4);
+            }
+        } else {
+            (p.first, p.steps) = (None, 0);
+            p.good = if mean < 1.0 / 57.0 { p.good + 1 } else { 0 };
+            if p.good >= 6 && self.r.scale * 1.08 < full * p.best {
+                self.r.scale *= 1.08;
+                p.good = 0;
+            }
         }
     }
 
     // ---- drawing helpers
-    /// Interface unit: 1 at 1080 lines, never too small for a phone.
+    /// Interface unit: 1 at 1080 lines, never too small for a phone nor too wide for one held upright.
     fn unit(&self) -> f32 {
-        (self.ui.h / 1080.0).max(self.ui.w / 2400.0).max(0.4)
+        (self.ui.h / 1080.0).max(self.ui.w / 2400.0).min(self.ui.w / 1200.0).max(0.4)
     }
     /// A column of choices; returns the one picked.
     fn choose(&mut self, items: &[String], x: f32, y: f32, align: f32, i: &Input) -> Option<usize> {
@@ -359,6 +416,7 @@ impl Game {
         self.ui.text("Headphones. A dark room. Contains darkness and sudden sounds.", w * 0.08, h - 56.0 * u, 25.0 * u, 0.0, fade(DIM, k * 0.8));
         self.snd.keep(Sfx::RainOutside, 0.6, None, 2.0);
         self.snd.keep(Sfx::Wind, 0.4, None, 2.0);
+        self.snd.prepare(&sounds(0));
         // the building, waiting
         let name = CHAIN[0].1.to_string();
         let mut f = FrameIn::new(blank());
@@ -404,7 +462,7 @@ impl Game {
                 0 => {
                     s.quality = (s.quality as i32 + side).rem_euclid(QUALITY.len() as i32) as usize;
                     self.r.set_quality(QUALITY[s.quality]);
-                    self.pace.2 = 1.0;
+                    self.pace = Pace::default();
                 }
                 1 => s.sens = (s.sens + 0.1 * k).clamp(0.2, 3.0),
                 2 => s.invert = !s.invert,
@@ -439,13 +497,14 @@ impl Game {
         match self.choose(&items, w * 0.5, h * 0.48, 0.5, i) {
             Some(0) => self.to(Mode::Play),
             Some(1) => {
-                self.waiting = self.stage.as_ref().map(|s| s.at);
+                self.waiting = self.stage.as_ref().map(|s| s.at).or(self.waiting);
                 self.stage = None;
                 self.to(Mode::Play);
             }
             Some(2) => self.to(Mode::Settings(true)),
             Some(3) => {
                 self.stage = None;
+                self.waiting = None;
                 self.snd.hush(&[], 0.5);
                 self.want(CHAIN[0].1);
                 self.to(Mode::Title);
@@ -460,7 +519,11 @@ impl Game {
         if let Some(at) = self.waiting {
             self.want(CHAIN[at].1);
             self.snd.prepare(&sounds(at));
-            // the browser makes sounds on the same thread, so not during play
+            if i.back {
+                self.pause();
+                return None;
+            }
+            // the browser fetches them, which may take longer than the room
             let quiet = cfg!(not(target_arch = "wasm32")) || self.snd.pending() == 0;
             if quiet && self.scenes.contains_key(CHAIN[at].1) {
                 self.enter(at);
@@ -471,7 +534,8 @@ impl Game {
                 return None;
             }
         }
-        if i.back {
+        // Esc puts a card back before it stops the game
+        if i.back && self.reading.take().is_none() {
             self.pause();
             return self.still();
         }
@@ -480,11 +544,10 @@ impl Game {
         let cpu = &self.scenes[CHAIN[at].1].cpu;
         // reading a card stops the walk, not the room
         let mut inp = *i;
-        if let Some((c, t)) = &mut self.reading {
+        if let Some((_, t)) = &mut self.reading {
             *t += dt;
             inp.walk = Vec2::ZERO;
             if *t > 0.5 && (i.act || i.ok || i.pointer.is_some_and(|p| p.1)) || *t > 12.0 {
-                let _ = c;
                 self.reading = None;
                 inp.act = false;
             }
@@ -626,6 +689,8 @@ impl Game {
             self.ui.shadowed(s, w * 0.5, h * 0.57, 34.0 * u, 0.5, INK);
         } else if !st.out.hint.is_empty() {
             self.ui.shadowed(st.out.hint, w * 0.5, h * 0.62, 36.0 * u, 0.5, INK);
+        } else if self.unlocked && !self.loose {
+            self.ui.shadowed("Click to look around", w * 0.5, h * 0.62, 36.0 * u, 0.5, INK);
         }
         if self.help > 0.0 {
             self.help -= dt;
@@ -662,6 +727,8 @@ impl Game {
             self.ui.text(s, x + 36.0 * u, y + (196.0 + 54.0 * l as f32) * u, 36.0 * u, 0.0, ink(0.9));
         }
         let n = self.cards.iter().filter(|c| **c).count();
+        let s = if self.touch { "Tap to put it back" } else { "E   Put it back" };
+        self.ui.shadowed(s, w * 0.5, y + ch + 62.0 * u, 28.0 * u, 0.5, fade(INK, 0.8 * k));
         self.ui.text(&format!("{n} of 6"), x + cw - 32.0 * u, y + ch - 28.0 * u, 26.0 * u, 1.0, ink(0.55));
     }
     fn ending(&mut self, i: &Input) {
@@ -698,7 +765,9 @@ impl Game {
         v
     }
     fn film(&mut self, i: &Input, dt: f32) -> Option<(String, FrameIn)> {
-        if i.back || self.film_t >= film::LENGTH {
+        // no finger can press Esc
+        let tap = self.touch && self.t > 1.0 && i.pointer.is_some_and(|p| p.1);
+        if i.back || tap || self.film_t >= film::LENGTH {
             self.film_loops.clear();
             self.snd.hush(&[], 0.8);
             self.want(CHAIN[0].1);
@@ -712,12 +781,18 @@ impl Game {
         let shot = film::at(self.film_t);
         let missing = |g: &Self, s: &str| !s.is_empty() && !g.scenes.contains_key(s);
         if self.film_t == 0.0 {
-            let mut s: Vec<Sfx> = film::cues().iter().map(|c| c.sfx).collect();
-            s.sort_unstable_by_key(|s| *s as u32);
-            s.dedup();
+            // in the order they are heard
+            let mut s: Vec<Sfx> = vec![];
+            film::cues().iter().for_each(|c| if !s.contains(&c.sfx) { s.push(c.sfx) });
             self.snd.prepare(&s);
         }
-        let ready = if cfg!(target_arch = "wasm32") && self.film_t == 0.0 { !self.loader.busy() && self.snd.pending() == 0 } else { !missing(self, shot.set) && !missing(self, film::at(self.film_t + 0.5).set) };
+        let first = self.film_t == 0.0;
+        let ready = if first && (self.snd.pending() > 0 || cfg!(target_arch = "wasm32") && self.loader.busy()) { false } else { !missing(self, shot.set) && !missing(self, film::at(self.film_t + 0.5).set) };
+        if self.t < 5.0 || !ready {
+            let (w, h, u) = (self.ui.w, self.ui.h, self.unit());
+            let s = if self.touch { "Tap to leave" } else { "Esc to leave" };
+            self.ui.shadowed(s, w - 64.0 * u, h - 74.0 * u, 26.0 * u, 1.0, fade(DIM, (5.0 - self.t).max(!ready as u32 as f32)));
+        }
         if !ready {
             self.want(shot.set);
             self.progress(1.0);
@@ -748,7 +823,8 @@ impl Game {
         let l = &shot.look;
         for (s, size, y, a) in &l.text {
             let (w, h) = (self.ui.w, self.ui.h);
-            self.ui.text_tracked(s, w * 0.5, h * y, h * size, 0.5, h * size * 0.12, fade(INK, *a));
+            let k = h.min(w * 0.9) * size;
+            self.ui.text_tracked(s, w * 0.5, h * y, k, 0.5, k * 0.12, fade(INK, *a));
         }
         if shot.set.is_empty() {
             return None;

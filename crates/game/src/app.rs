@@ -42,6 +42,8 @@ pub struct App {
     fingers: HashMap<u64, Finger>,
     last: Instant,
     locked: bool,
+    /// The last call of `draw` showed nothing.
+    idle: bool,
     /// Browser: the pointer was locked last frame, and clicks that failed to lock it.
     #[cfg(target_arch = "wasm32")]
     lock: (bool, u32),
@@ -78,6 +80,10 @@ async fn connect(win: Arc<Window>, opt: Options) -> Result<View, String> {
     let r = Renderer::new(gpu, QUALITY[qi], config.format, (w, h, &atlas.pixels));
     let mut game = Game::new(r, atlas, if cfg!(target_arch = "wasm32") { 1300 } else { 2600 });
     game.set.quality = qi;
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(m) = win.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
+        game.refresh = m as f32 / 1000.0;
+    }
     if let Some(s) = opt.start {
         game.start(s);
     }
@@ -86,12 +92,45 @@ async fn connect(win: Arc<Window>, opt: Options) -> Result<View, String> {
 
 impl App {
     pub fn new(opt: Options) -> App {
-        App { win: None, view: Rc::new(RefCell::new(None)), keys: HashSet::new(), pressed: vec![], look: Vec2::ZERO, pointer: Vec2::ZERO, clicked: false, held: false, fingers: HashMap::new(), last: Instant::now(), locked: false, #[cfg(target_arch = "wasm32")] lock: (false, 0), opt }
+        App { win: None, view: Rc::new(RefCell::new(None)), keys: HashSet::new(), pressed: vec![], look: Vec2::ZERO, pointer: Vec2::ZERO, clicked: false, held: false, fingers: HashMap::new(), last: Instant::now(), locked: false, idle: false, #[cfg(target_arch = "wasm32")] lock: (false, 0), opt }
+    }
+    /// The graphics card went away (driver update, sleep, crash): start again in the same room.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn rebuild(&mut self) {
+        let Some(win) = self.win.clone() else { return };
+        let _ = win.set_cursor_grab(CursorGrabMode::None);
+        win.set_cursor_visible(true);
+        self.locked = false;
+        let Some(old) = self.view.borrow_mut().take() else { return };
+        let (set, cards, caught, at) = (old.game.set, old.game.cards, old.game.caught, old.game.stage.as_ref().map(|s| s.at));
+        drop(old);
+        let opt = Options { quality: Some(set.quality), start: at, ..self.opt.clone() };
+        for _ in 0..6 {
+            match pollster::block_on(connect(win.clone(), opt.clone())) {
+                Ok(mut v) => {
+                    (v.game.set, v.game.cards, v.game.caught) = (set, cards, caught);
+                    v.game.snd.open();
+                    *self.view.borrow_mut() = Some(v);
+                    return;
+                }
+                Err(e) => crate::log(&e),
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        crate::fail("The graphics card stopped answering. Please start the game again.");
     }
     /// Take or release the mouse, as the game wishes.
     fn hold_mouse(&mut self, want: bool, game: &mut Game) {
         let Some(w) = &self.win else { return };
+        #[cfg(target_arch = "wasm32")]
+        let before = self.locked;
         if want && !self.locked && (self.clicked || cfg!(not(target_arch = "wasm32"))) && !game.touch {
+            // it is pinned where it happens to be: bring it inside first, and not onto a line of a menu
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let s = w.inner_size();
+                let _ = w.set_cursor_position(winit::dpi::PhysicalPosition::new(s.width / 2, s.height / 10));
+            }
             let ok = w.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined)).is_ok();
             w.set_cursor_visible(false);
             self.locked = true;
@@ -105,16 +144,21 @@ impl App {
         {
             // the browser releases the pointer on Esc without telling us
             let has = web_sys::window().and_then(|w| w.document()).and_then(|d| d.pointer_lock_element()).is_some();
-            if want && self.locked && !has && !game.loose {
+            if has {
+                self.lock.1 = 0;
+                game.loose = false;
+            }
+            if want && self.locked && !has {
                 if self.lock.0 {
                     game.pause();
                     self.locked = false;
-                } else if self.clicked {
-                    // refused (sandboxed frame): look by dragging
+                    w.set_cursor_visible(true);
+                } else if self.clicked && before {
+                    // the last click did not get the pointer. Look by dragging, but keep asking: browsers refuse
+                    // for a second after Esc, sandboxed frames for ever
                     self.lock.1 += 1;
-                    if self.lock.1 > 1 {
-                        game.loose = true;
-                    }
+                    game.loose = true;
+                    let _ = w.set_cursor_grab(CursorGrabMode::Locked);
                 }
             }
             self.lock.0 = has;
@@ -187,8 +231,16 @@ impl App {
         let mut b = cell.borrow_mut();
         let Some(v) = b.as_mut() else { return };
         let Some(win) = self.win.clone() else { return };
+        self.idle = true;
         let size = win.inner_size();
         if size.width == 0 || size.height == 0 {
+            v.game.snd.mute();
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if v.game.r.gpu.lost.load(std::sync::atomic::Ordering::Relaxed) {
+            drop(b);
+            self.rebuild();
             return;
         }
         if (size.width, size.height) != (v.config.width, v.config.height) {
@@ -198,7 +250,14 @@ impl App {
         let tex = match v.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(t) => t,
             CurrentSurfaceTexture::Suboptimal(t) => t,
-            CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+            #[cfg(not(target_arch = "wasm32"))]
+            CurrentSurfaceTexture::Lost => {
+                v.game.r.gpu.lost.store(true, std::sync::atomic::Ordering::Relaxed);
+                return;
+            }
+            #[cfg(target_arch = "wasm32")]
+            CurrentSurfaceTexture::Lost => return,
+            CurrentSurfaceTexture::Outdated => {
                 v.surface.configure(&v.game.r.gpu.dev, &v.config);
                 return;
             }
@@ -207,13 +266,16 @@ impl App {
         let now = Instant::now();
         let dt = (now - self.last).as_secs_f32();
         self.last = now;
-        let want = v.game.steering();
+        // the pointer stays with the game while the next room loads
+        let want = v.game.steering() || self.locked && v.game.mode == Mode::Play;
         self.hold_mouse(want, &mut v.game);
+        v.game.unlocked = cfg!(target_arch = "wasm32") && !self.locked && !v.game.touch;
         let i = self.input(&mut v.game);
         let out = tex.texture.create_view(&Default::default());
         v.game.frame(i, dt, (size.width, size.height), &out);
         win.pre_present_notify();
         v.game.r.gpu.queue.present(tex);
+        self.idle = false;
         if self.opt.frames > 0 {
             self.opt.frames -= 1;
             if self.opt.frames == 0 {
@@ -236,6 +298,9 @@ impl ApplicationHandler for App {
         {
             let (w, h) = self.opt.size.unwrap_or((1280, 720));
             at = at.with_inner_size(winit::dpi::PhysicalSize::new(w, h));
+            if crate::SHIPPED && self.opt.size.is_none() {
+                at = at.with_fullscreen(Some(Fullscreen::Borderless(None)));
+            }
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -252,10 +317,7 @@ impl ApplicationHandler for App {
                 v.game.snd.open();
                 *self.view.borrow_mut() = Some(v);
             }
-            Err(e) => {
-                crate::log(&e);
-                el.exit();
-            }
+            Err(e) => crate::fail(&format!("The game could not start: {e}\n\nIt needs a graphics card with DirectX 12 or Vulkan and a current driver.")),
         }
         #[cfg(target_arch = "wasm32")]
         {
@@ -283,7 +345,17 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(k) = event.physical_key {
                     if event.state.is_pressed() {
-                        if !event.repeat {
+                        // whoever types is not using a finger
+                        if let Some(v) = cell.borrow_mut().as_mut() {
+                            v.game.touch = false;
+                        }
+                        let alt = self.keys.contains(&KeyCode::AltLeft) || self.keys.contains(&KeyCode::AltRight);
+                        if k == KeyCode::F11 || alt && k == KeyCode::Enter {
+                            #[cfg(not(target_arch = "wasm32"))]
+                            if let (Some(w), false) = (&self.win, event.repeat) {
+                                w.set_fullscreen(if w.fullscreen().is_some() { None } else { Some(Fullscreen::Borderless(None)) });
+                            }
+                        } else if !event.repeat {
                             self.pressed.push(k);
                         }
                         self.keys.insert(k);
@@ -307,7 +379,17 @@ impl ApplicationHandler for App {
                 }
                 self.pointer = p;
             }
+            WindowEvent::Occluded(hidden) => {
+                if let Some(v) = cell.borrow().as_ref() {
+                    v.game.snd.sleep(hidden);
+                }
+                return;
+            }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                // Windows may turn a tap into a click as well, browsers do not
+                if let (true, Some(v)) = (cfg!(target_arch = "wasm32"), cell.borrow_mut().as_mut()) {
+                    v.game.touch = false;
+                }
                 self.held = state.is_pressed();
                 self.clicked |= self.held;
             }
@@ -350,8 +432,14 @@ impl ApplicationHandler for App {
         }
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        el.set_control_flow(ControlFlow::Poll);
+        // in the browser one animation frame asks for the next
+        el.set_control_flow(if cfg!(target_arch = "wasm32") { ControlFlow::Wait } else { ControlFlow::Poll });
         if let Some(w) = &self.win {
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.idle || w.inner_size().width == 0 {
+                // minimised or covered: nothing waits for the screen, so wait here
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
             w.request_redraw();
         }
     }

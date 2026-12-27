@@ -470,7 +470,7 @@ impl Renderer {
         // moving things have a second slot at the end for the closed-circuit camera
         let twins: Vec<InstU> = insts.iter().chain(&insts[..geo.dynamics]).copied().collect();
         let inst_buf = g.buffer("instances", cast_slice(&twins), sto);
-        let shown = g.empty("visible", (geo.items.len() as u64 * 4 * 24).max(4096), sto);
+        let shown = g.empty("visible", (geo.items.len() as u64 * 4 * 64).max(4096), sto);
         let glow_buf = g.empty("glows", geo.glows.len() as u64 * 8, sto);
         let v = |t: &Texture| t.create_view(&Default::default());
         let geom = g.group(&self.l_geom, GEOM, vec![
@@ -955,9 +955,12 @@ impl Renderer {
         }
         let mut jobs: Vec<(usize, Vec<Draw>)> = vec![];
         let mut done = 0;
+        // one lamp in turn; all of them when the picture jumps anyway
+        let n = wanted.len().max(1);
+        wanted.rotate_left(self.frame as usize % n);
         for i in wanted {
             let c = gs.casters[i];
-            if !c.dirty || c.layer < 0 || done >= if cut { 1000 } else { 3 } {
+            if !c.dirty || c.layer < 0 || done >= if cut { 1000 } else { 1 } {
                 continue;
             }
             gs.casters[i].dirty = false;

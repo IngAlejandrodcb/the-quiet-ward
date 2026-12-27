@@ -29,7 +29,7 @@ struct GOut {
 }
 @fragment fn fs_glass(i: VOut) -> @location(0) vec4f {
     let s = surface(i);
-    let f = 0.04 + 0.96 * pow(1.0 - abs(dot(s.n, s.v)), 5.0);
+    let f = 0.04 + 0.96 * pow(sat(1.0 - abs(dot(s.n, s.v))), 5.0);
     var g = s;
     g.albedo = vec3f(0.0);
     let dirt = smoothstep(0.35, 0.9, vol(i.rest * 0.7)) * 0.10;

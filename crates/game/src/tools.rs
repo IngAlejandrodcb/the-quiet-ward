@@ -116,7 +116,8 @@ pub fn shot(a: &[String]) {
     crate::log(&format!("{dt:.2?} per frame, {} draws, {} triangles, {} GPU errors", r.stats.get().0, r.stats.get().1, ERRORS.load(std::sync::atomic::Ordering::Relaxed)));
 }
 
-/// `game bot [w=160 h=90] [every=6] [stills=<dir>] [limit=<seconds>]`: play the whole chain by script.
+/// `game bot [w=160 h=90] [every=6] [stills=<dir>] [late=<seconds>] [limit=<seconds>] [wander=<seconds>]`: play the whole chain by script,
+/// first running about at random for a while in each room to see whether the walls hold.
 /// Exits with an error if a phase never happens, the bot gets stuck, or the GPU complains.
 pub fn bot(a: &[String]) {
     let a = Args(a);
@@ -135,6 +136,10 @@ pub fn bot(a: &[String]) {
     let mut bad = vec![];
     let (mut n, mut clock) = (0u32, 0.0);
     let every = a.num("every", 8.0) as u32;
+    let wander = a.num("wander", 0.0);
+    let mut dice = world::noise::Rng::new(a.num("seed", 1.0) as u32);
+    let mut way = Vec2::ZERO;
+    let mut out = vec![(0u32, Vec3::MAX, Vec3::MIN); CHAIN.len()];
     g.start(first);
     let t0 = Instant::now();
     while g.mode == Mode::Play {
@@ -146,14 +151,32 @@ pub fn bot(a: &[String]) {
         if at != 99 && at > last {
             break;
         }
-        let i = bot.think(&g, dt, dodge);
+        let mut i = bot.think(&g, dt, dodge);
+        if let Some(s) = g.stage.as_ref().filter(|s| s.t < wander) {
+            if n % 40 == 0 {
+                way = Vec2::from_angle(dice.range(0.0, std::f32::consts::TAU));
+            }
+            // the same way whichever way we look
+            let f = g.player.view().0.rot.inverse() * vec3(way.x, 0.0, way.y);
+            (i.walk, i.run) = (vec2(f.x, -f.z).normalize_or_zero(), true);
+            let c = &g.scenes[CHAIN[s.at].1].cpu;
+            let p = g.player.pos;
+            let o = &mut out[s.at];
+            (o.1, o.2) = (o.1.min(p), o.2.max(p));
+            if c.name != "twist" && CHAIN[s.at].0 != "clean" && c.geo.bvh.hit(p + Vec3::Y * 0.9, Vec3::NEG_Y, 4.0).is_none() {
+                if o.0 % 10 == 0 {
+                    crate::log(&format!("{}: nothing below {p:.2?}", CHAIN[s.at].0));
+                }
+                o.0 += 1;
+            }
+        }
         // thinking is cheap, drawing is not: draw some frames for real
         g.blind = n % every != 0;
         g.frame(i, dt, (w, h), &v);
         if !g.blind {
             g.r.gpu.dev.poll(PollType::wait_indefinitely()).unwrap();
             if let (Some(d), Some(s)) = (a.get("stills"), &g.stage) {
-                if s.pt > 0.5 && bot.stilled != (s.at, s.seen.len()) {
+                if s.pt > a.num("late", 0.5) && bot.stilled != (s.at, s.seen.len()) {
                     bot.stilled = (s.at, s.seen.len());
                     save(&format!("{d}/{}_{}_{}.png", s.at, CHAIN[s.at].0, s.phase), w, h, &read(&g.r.gpu, &t));
                 }
@@ -171,6 +194,12 @@ pub fn bot(a: &[String]) {
                 }
                 g.start(k);
             }
+        }
+    }
+    for (at, o) in out.iter().enumerate().filter(|o| o.1.2.x > f32::MIN) {
+        crate::log(&format!("{:9} wandered {:.2?} to {:.2?}, {} frames over nothing", CHAIN[at].0, o.1, o.2, o.0));
+        if o.0 > 0 {
+            bad.push(format!("no floor in {}", CHAIN[at].0));
         }
     }
     for (at, seen) in &g.trail {
@@ -217,7 +246,7 @@ impl Bot {
         self.still = if moved < 0.2 * dt && goal.distance(p.pos) > 1.0 { self.still + dt } else { 0.0 };
         if self.at != st.at + 1 || self.to.distance(goal) > 0.6 || self.still > 1.5 {
             (self.at, self.to, self.still) = (st.at + 1, goal, 0.0);
-            self.path = if twist { vec![goal] } else { Reach::new(&Phys::new(s, &[]), p.pos).path(goal) };
+            self.path = if twist { vec![goal] } else { Reach::new(&Phys::new(s, &st.out.gates), p.pos).path(goal) };
         }
         while self.path.len() > 1 && self.path[0].distance(p.pos) < 0.45 {
             self.path.remove(0);

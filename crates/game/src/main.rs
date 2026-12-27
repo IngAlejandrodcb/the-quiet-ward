@@ -31,8 +31,36 @@ pub fn lum(c: world::Vec3) -> f32 {
     c.dot(world::vec3(0.2126, 0.7152, 0.0722))
 }
 
+/// The program as given to players: no console, data files beside it.
+pub const SHIPPED: bool = cfg!(all(windows, not(feature = "pack")));
+
+/// Tell the player why the game cannot go on, and end it.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn fail(s: &str) -> ! {
+    log(s);
+    #[cfg(windows)]
+    {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBoxW(owner: *mut std::ffi::c_void, text: *const u16, title: *const u16, kind: u32) -> i32;
+        }
+        let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+        let (text, title) = (wide(s), wide("The Quiet Ward"));
+        // on its own thread: this one may be in the middle of a window message
+        // SAFETY: both strings end in 0 and outlive the call; 0x10 is the error icon
+        let _ = std::thread::spawn(move || unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), title.as_ptr(), 0x10) }).join();
+    }
+    std::process::exit(1)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() {
+    if SHIPPED {
+        std::panic::set_hook(Box::new(|p| fail(&format!("The game has stopped because of a mistake in it:\n\n{p}"))));
+        if files::dir().is_none() {
+            fail("The \"data\" folder is missing.\n\nUnzip the whole download first, and keep the folder beside the program.");
+        }
+    }
     let a: Vec<String> = std::env::args().skip(1).collect();
     match a.first().map(|s| s.as_str()) {
         Some("shot") => tools::shot(&a[1..]),
@@ -64,6 +92,9 @@ pub fn web_state(s: &str) {
 }
 #[cfg(target_arch = "wasm32")]
 fn main() {
-    console_error_panic_hook::set_once();
+    std::panic::set_hook(Box::new(|p| {
+        console_error_panic_hook::hook(p);
+        web_state("The game has stopped. Reload the page to try again.");
+    }));
     app::run(app::Options::default());
 }

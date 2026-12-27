@@ -158,6 +158,30 @@ impl Packer {
 
 /// Objects larger than this stay on their own; smaller one-offs are merged into clumps.
 const CLUMP: f32 = 5.0;
+/// Rooms, each one mesh, are cut into pieces of this size so that what is out of sight costs nothing.
+const PIECE: f32 = 4.0;
+
+/// Cut a mesh along a grid, whole triangles only.
+fn pieces(m: &Mesh, x: &Affine3A) -> Vec<Mesh> {
+    let mut at: HashMap<(i32, i32, i32), usize> = HashMap::default();
+    let mut out: Vec<(Mesh, HashMap<u32, u32>)> = vec![];
+    for (t, mt) in m.t.iter().zip(&m.m) {
+        let c = (x.transform_point3(t.iter().map(|i| m.v[*i as usize].p).sum::<Vec3>() / 3.0) / PIECE).floor();
+        let k = *at.entry((c.x as i32, c.y as i32, c.z as i32)).or_insert_with(|| {
+            out.push(Default::default());
+            out.len() - 1
+        });
+        let (o, ids) = &mut out[k];
+        let r = t.map(|i| {
+            *ids.entry(i).or_insert_with(|| {
+                let v = m.v[i as usize];
+                o.vert(v.p, v.n, v.uv)
+            })
+        });
+        o.tri(r[0], r[1], r[2], *mt);
+    }
+    out.into_iter().map(|o| o.0).collect()
+}
 
 pub fn build(set: &Set, lib: &[Material]) -> Geo {
     let mut uses = vec![0usize; set.meshes.len()];
@@ -175,6 +199,9 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
     let mut mesh_id: HashMap<usize, usize> = HashMap::default();
     let mut clumps: HashMap<(i32, i32, i32, u8, usize), Mesh> = HashMap::default();
     let (mut fixed, mut moving) = (vec![], vec![]);
+    // rooms that were cut up, and the pieces
+    let mut rooms: Vec<(&Mesh, &Object, usize)> = vec![];
+    let mut whole: Vec<usize> = vec![];
     for o in &set.objects {
         let m = &set.meshes[o.mesh];
         if m.is_empty() {
@@ -186,6 +213,18 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
             if (hi - lo).max_element() < CLUMP {
                 let c = o.xf.transform_point3((lo + hi) * 0.5) / 4.0;
                 clumps.entry((c.x.floor() as i32, c.y.floor() as i32, c.z.floor() as i32, o.vis, glow)).or_default().add(m, o.xf);
+                continue;
+            }
+        }
+        if !o.dynamic && uses[o.mesh] == 1 && o.name.is_empty() && m.t.len() >= 6000 {
+            let (lo, hi) = m.bounds();
+            if (hi - lo).max_element() > PIECE * 2.0 {
+                rooms.push((m, o, glow));
+                for p in pieces(m, &o.xf) {
+                    sources.push(std::borrow::Cow::Owned(p));
+                    whole.push(sources.len() - 1);
+                    fixed.push(Item { name: String::new(), mesh: sources.len() - 1, xf: o.xf, vis: o.vis, glow, dynamic: false });
+                }
                 continue;
             }
         }
@@ -211,7 +250,7 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
     let kind = |m: M| lib[m as usize].kind;
     let mut meshes = vec![];
     let mut coarse: Vec<Option<Mesh>> = vec![];
-    for m in &sources {
+    for (id, m) in sources.iter().enumerate() {
         let (lo, hi) = m.bounds();
         let mut g = GMesh { mid: (lo + hi) * 0.5, radius: (hi - lo).length() * 0.5, lo, ..Default::default() };
         let l = p.push(m, |x| kind(x) != Kind::Glass, 0.0);
@@ -219,7 +258,8 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
         let gl = p.push(m, |x| kind(x) == Kind::Glass, 0.0);
         g.glass = (gl.count > 0).then_some(gl);
         let mut ray = None;
-        if l.count > 1500 {
+        // simplified neighbours would no longer meet, so pieces of a room stay as they are
+        if l.count > 1500 && whole.binary_search(&id).is_err() {
             let mut last = l.count;
             for cell in [0.006, 0.015, 0.035, 0.08] {
                 if cell > g.radius * 0.25 {
@@ -245,10 +285,16 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
     let mut soup = crate::bvh::Soup::default();
     let mut water: Vec<Pool> = vec![];
     let mut floors: HashMap<i32, f32> = HashMap::default();
-    for it in &items {
-        let src = coarse[it.mesh].as_ref().unwrap_or(&sources[it.mesh]);
+    let rooms = rooms.into_iter().map(|(m, o, glow)| {
+        let few = [0.035, 0.015].into_iter().map(|c| cluster(m, c)).find(|c| c.t.len() * 10 < m.t.len() * 6);
+        (few.map_or(std::borrow::Cow::Borrowed(m), std::borrow::Cow::Owned), o.xf, o.vis, glow, false)
+    });
+    let rest = items.iter().filter(|i| whole.binary_search(&i.mesh).is_err()).map(|i| {
+        (coarse[i.mesh].as_ref().map_or_else(|| std::borrow::Cow::Borrowed(&*sources[i.mesh]), std::borrow::Cow::Borrowed), i.xf, i.vis, i.glow, i.dynamic)
+    });
+    for (src, xf, seen, glow, dynamic) in rooms.chain(rest) {
         for (t, m) in src.t.iter().zip(&src.m) {
-            let [a, b, c] = t.map(|i| it.xf.transform_point3(src.v[i as usize].p));
+            let [a, b, c] = t.map(|i| xf.transform_point3(src.v[i as usize].p));
             let k = kind(*m);
             if k == Kind::Water {
                 let (lo, hi) = (a.min(b).min(c), a.max(b).max(c));
@@ -257,7 +303,7 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
                     None => water.push(Pool { y: lo.y, lo, hi }),
                 }
             }
-            if it.dynamic || k == Kind::Glass || it.vis & (vis::SHADOW | vis::GI) == 0 {
+            if dynamic || k == Kind::Glass || seen & (vis::SHADOW | vis::GI) == 0 {
                 continue;
             }
             let n = (b - a).cross(c - a);
@@ -265,7 +311,7 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
             if n.y > 0.99 * n.length() && (mt.wet > 0.0 || mt.rough_mul < 0.6) {
                 *floors.entry((a.y * 50.0).round() as i32).or_default() += n.y;
             }
-            soup.push(a, b, c, *m, it.glow as u16);
+            soup.push(a, b, c, *m, glow as u16);
         }
     }
     let (mut lo, mut hi) = soup.bounds();
@@ -275,4 +321,20 @@ pub fn build(set: &Set, lib: &[Material]) -> Geo {
     let floor = floors.into_iter().filter(|f| f.1 > 2.0).max_by(|a, b| a.1.total_cmp(&b.1)).map(|f| f.0 as f32 / 50.0);
     let triangles = meshes.iter().map(|m| m.solid[0].count as usize / 3).sum();
     Geo { verts: p.verts, index: p.index, meshes, items, dynamics, glows, bvh: Bvh::new(soup), lo, hi, water, floor, triangles }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pieces_are_the_whole() {
+        let mut m = Mesh::new();
+        for k in 0..40 {
+            m.bevel_box(vec3(k as f32 * 0.7, 0.0, -k as f32), vec3(k as f32 * 0.7 + 0.5, 1.0, 0.5 - k as f32), 0.05, M::ALL[k % 5]);
+        }
+        let p = pieces(&m, &Affine3A::IDENTITY);
+        assert!(p.len() > 5);
+        assert_eq!(p.iter().map(|q| q.t.len()).sum::<usize>(), m.t.len());
+        assert!(p.iter().all(|q| q.t.len() == q.m.len() && { let (a, b) = q.bounds(); (b - a).max_element() < PIECE + 2.0 }));
+    }
 }

@@ -123,7 +123,7 @@ fn brdf(s: Surf, l: vec3f, wide: f32) -> vec3f {
     let nv = max(dot(s.n, s.v), 0.02);
     let h = normalize(s.v + l);
     let nh = max(dot(s.n, h), 0.0);
-    let vh = max(dot(s.v, h), 0.0);
+    let vh = sat(dot(s.v, h));
     let f0 = mix(vec3f(0.04), s.albedo, s.metal);
     let f = f0 + (1.0 - f0) * pow(1.0 - vh, 5.0);
     let a0 = max(s.rough * s.rough, 0.002);
@@ -226,7 +226,7 @@ fn bounce_spec(p: vec3f, r: vec3f, a: f32) -> vec3f {
     return e;
 }
 fn env_fresnel(s: Surf) -> vec3f {
-    let nv = max(dot(s.n, s.v), 0.0);
+    let nv = sat(dot(s.n, s.v));
     let f0 = mix(vec3f(0.04), s.albedo, s.metal);
     return f0 + (1.0 - f0) * pow(1.0 - nv, 5.0) * (1.0 - s.rough * 0.8);
 }

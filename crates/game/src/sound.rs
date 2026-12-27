@@ -142,15 +142,21 @@ pub struct Sound {
     ear: (Vec3, Vec3),
     /// Captions since last asked.
     pub said: Vec<&'static str>,
+    /// Somebody asked for sound, and how soon to look for a device again.
+    wanted: bool,
+    again: f32,
+    /// Recordings that would not come, and how often they were asked for.
+    failed: HashMap<Take, u8>,
     #[cfg(not(target_arch = "wasm32"))]
     maker: Option<(std::sync::mpsc::Sender<Take>, std::sync::mpsc::Receiver<(Take, Clip)>)>,
 }
 impl Sound {
     pub fn new() -> Sound {
-        Sound { out: None, clips: HashMap::new(), waiting: HashSet::new(), queue: VecDeque::new(), voices: vec![], next: 1, ear: (Vec3::ZERO, Vec3::X), said: vec![], #[cfg(not(target_arch = "wasm32"))] maker: None }
+        Sound { out: None, clips: HashMap::new(), waiting: HashSet::new(), queue: VecDeque::new(), voices: vec![], next: 1, ear: (Vec3::ZERO, Vec3::X), said: vec![], wanted: false, again: 0.0, failed: HashMap::new(), #[cfg(not(target_arch = "wasm32"))] maker: None }
     }
     /// Open the device. In the browser call this from a click.
     pub fn open(&mut self) {
+        self.wanted = true;
         if self.out.is_none() {
             self.out = backend::open();
         }
@@ -158,8 +164,22 @@ impl Sound {
     pub fn ready(&self) -> bool {
         self.out.is_some()
     }
+    /// Silence at once, until the next update.
+    pub fn mute(&mut self) {
+        if let Some(o) = &mut self.out {
+            o.master(0.0);
+        }
+    }
+    /// The page went out of sight, or came back.
+    #[allow(unused_variables)]
+    pub fn sleep(&self, hidden: bool) {
+        #[cfg(target_arch = "wasm32")]
+        backend::sleep(hidden);
+    }
     fn need(&mut self, s: Take) {
-        if self.out.is_some() && !self.clips.contains_key(&s) && self.waiting.insert(s) {
+        // on the desktop a device may still turn up
+        let on = self.out.is_some() || self.wanted && cfg!(not(target_arch = "wasm32"));
+        if on && s.0 != Sfx::Silence && self.failed.get(&s).is_none_or(|n| *n < 3) && !self.clips.contains_key(&s) && self.waiting.insert(s) {
             self.queue.push_back(s);
         }
     }
@@ -199,6 +219,9 @@ impl Sound {
             }
             for (s, buf) in backend::fetched() {
                 self.waiting.remove(&s);
+                if buf.is_none() {
+                    *self.failed.entry(s).or_default() += 1;
+                }
                 if let Some(buf) = buf {
                     self.clips.insert(s, Arc::new(Clip { buf, period: audio::spec(s.0).len, looped: is_loop(s.0) }));
                 }
@@ -259,6 +282,19 @@ impl Sound {
     pub fn update(&mut self, dt: f32, ear: Vec3, right: Vec3, volume: f32) {
         self.ear = (ear, right);
         self.pump();
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.wanted && (self.out.is_none() || backend::BROKEN.load(std::sync::atomic::Ordering::Relaxed)) {
+            // no device yet, or it was unplugged
+            self.again -= dt;
+            if self.again <= 0.0 {
+                self.again = 2.0;
+                self.out = None;
+                backend::BROKEN.store(false, std::sync::atomic::Ordering::Relaxed);
+                self.out = backend::open();
+                self.voices.retain(|v| v.left == f32::MAX);
+                self.voices.iter_mut().for_each(|v| v.playing = false);
+            }
+        }
         let Some(mut out) = self.out.take() else {
             self.voices.clear();
             return;
@@ -292,6 +328,10 @@ mod backend {
     use super::*;
     use cpal::traits::*;
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// The stream has ended by itself.
+    pub static BROKEN: AtomicBool = AtomicBool::new(false);
 
     struct Live {
         id: u32,
@@ -369,7 +409,12 @@ mod backend {
         let m = Arc::new(Mutex::new(Mixer::default()));
         let (a, step) = (m.clone(), RATE as f64 / rate as f64);
         let conf = cpal::StreamConfig { channels: ch as u16, sample_rate: rate, buffer_size: cpal::BufferSize::Default };
-        let stream = dev.build_output_stream(conf, move |out: &mut [f32], _: &cpal::OutputCallbackInfo| a.lock().unwrap().run(out, ch, step), |e| crate::log(&format!("sound: {e}")), None).ok()?;
+        let stream = dev.build_output_stream(conf, move |out: &mut [f32], _: &cpal::OutputCallbackInfo| a.lock().unwrap().run(out, ch, step), |e| {
+            if !matches!(e.kind(), cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied) {
+                crate::log(&format!("sound: {e}"));
+                BROKEN.store(true, Ordering::Relaxed);
+            }
+        }, None).ok()?;
         stream.play().ok()?;
         Some(Box::new(Dev { m, _stream: stream }))
     }
@@ -415,6 +460,13 @@ mod backend {
                 crate::log(&format!("sound {name}: {e:?}"));
             }
             GOT.with_borrow_mut(|g| g.push((t, r.ok())));
+        });
+    }
+    pub fn sleep(hidden: bool) {
+        CTX.with_borrow(|c| {
+            if let Some(c) = c {
+                let _ = if hidden { c.suspend() } else { c.resume() };
+            }
         });
     }
     pub fn fetched() -> Vec<(Take, Option<AudioBuffer>)> {
@@ -469,6 +521,17 @@ mod backend {
         master.connect_with_audio_node(&lim).ok()?;
         lim.connect_with_audio_node(&ctx.destination()).ok()?;
         let _ = ctx.resume();
+        // Safari only lets sound start inside a real tap or key press; phone calls stop it again
+        if let Some(w) = web_sys::window() {
+            let c = ctx.clone();
+            let go = wasm_bindgen::closure::Closure::<dyn Fn()>::new(move || {
+                let _ = c.resume();
+            });
+            for e in ["pointerup", "touchend", "click", "keydown"] {
+                let _ = w.add_event_listener_with_callback(e, go.as_ref().unchecked_ref());
+            }
+            go.forget();
+        }
         CTX.with_borrow_mut(|c| *c = Some(ctx.clone()));
         Some(Box::new(Web { ctx, master, nodes: HashMap::new() }))
     }

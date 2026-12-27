@@ -32,7 +32,7 @@ pub fn sounds(at: usize) -> Vec<Sfx> {
         "lobby" => &[RainInside, RoomTone, WheelSqueak, Stinger, DoorSlam],
         "corridor" => &[CorridorTone, WaterDrips, TorchFlicker, LampOn, LampOff, DroneHigh, Stinger, SubDrop, Breath, DoorCreak],
         "ward" => &[RainInside, RoomTone, Breath, BedCreak, SheetRustle, Whispers, ReverseSwell, SubDrop],
-        "hydro" => &[WaterDrips, RoomTone, WaterDrop, WaterRipple, Whispers, DroneHigh, TorchFlicker],
+        "hydro" => &[WaterDrips, RoomTone, WaterDrop, WaterRipple, Whispers, DroneHigh, TorchFlicker, DoorCreak],
         "twist" => &[CorridorTone, Drone, MetalGroan, ReverseSwell],
         "dayroom" => &[RoomTone, TvStatic, DroneHigh, Gasp, SheetRustle, TvOff, Stinger, HeartBeat],
         "chase" => &[CorridorTone, HeartBeat, Drone, LampBurst, ReverseSwell, Stinger, SubDrop],
@@ -199,6 +199,9 @@ fn turned(base: Affine3A, pos: Vec3, by: f32) -> Affine3A {
     m
 }
 
+/// The corridor's side door, shut or open: the way out ends in front of it.
+const CELL: [(Vec3, Vec3); 1] = [(vec3(-1.7, 0.0, -17.5), vec3(-1.4, 2.2, -16.4))];
+
 impl Stage {
     pub fn new(at: usize, s: &Scene, calm: bool) -> Stage {
         let twist = s.name == "twist";
@@ -208,7 +211,8 @@ impl Stage {
         let first = |names: &[&str]| names.iter().find_map(|n| s.set.find_mark(n));
         // by default come in at the +Z end, looking along -Z
         let spawn = first(&[CHAIN[at].0, "spawn", "start"]).unwrap_or((vec3(mid.x, floor_y, b.z - 0.7), 0.0));
-        let ph = Phys::new(s, &[]);
+        // the cell behind the corridor's side door is not to be reached
+        let ph = Phys::new(s, if s.name == "corridor" { &CELL } else { &[] });
         let mut start = spawn.0;
         if !twist {
             start = ph.push(start, Vec3::Y);
@@ -423,6 +427,11 @@ impl Stage {
                 }
             }
         }
+        // the grounds end somewhere
+        for x in [-1.0, 1.0] {
+            let (a, b) = (vec3(21.5 * x, 0.0, -0.4), vec3(24.0 * x, 4.0, 27.0));
+            self.out.gates.push((a.min(b), a.max(b)));
+        }
         if self.phase != "open" {
             self.gate(door);
         } else if d < 1.4 || self.near_exit(cx, 1.3) {
@@ -435,6 +444,8 @@ impl Stage {
         cx.snd.keep(Sfx::RoomTone, 0.7, None, 2.0);
         let chair = cx.obj("wheelchair").map(|o| (o.xf, Vec3::from(o.xf.translation)));
         let c = chair.map_or(self.exit, |c| c.1);
+        // no way back out into the rain
+        self.out.gates.push((vec3(-1.1, 0.0, -0.1), vec3(1.1, 2.4, 0.35)));
         // the way in stands open until it does not
         let a = 1.3 * if self.phase == "open" { smoothstep(0.14, 0.0, self.pt) } else { 1.0 };
         self.swing(cx, "door_front_l", a, self.axis);
@@ -453,8 +464,9 @@ impl Stage {
                 }
                 self.spin += want.signum() * step;
             }
-            self.look -= cx.dt;
+            self.look = (self.look - cx.dt).max(0.0);
             self.out.moves.insert("wheelchair".into(), turned(x, p, self.spin));
+            self.out.gates.push((p - vec3(0.35, 0.0, 0.35), p + vec3(0.35, 1.1, 0.35)));
             match self.phase {
                 "enter" if (cx.sees(p + Vec3::Y * 0.6) && cx.dist(p) < 9.0 && self.t > 2.0) || self.t > 25.0 => self.go("turning"),
                 "turning" => {
@@ -513,6 +525,8 @@ impl Stage {
         cx.snd.keep(Sfx::CorridorTone, 0.8, None, 2.0);
         cx.snd.keep(Sfx::WaterDrips, 0.4, None, 2.0);
         self.show("figure", vis::HIDDEN);
+        self.out.gates.extend(CELL);
+        self.out.gates.push((vec3(-1.1, 0.0, -44.2), vec3(1.1, 2.4, -43.95)));
         let k = self.progress(cx);
         let ajar = cx.mid("door_ajar").map(|m| vec3(m.x, self.spawn.0.y, m.z));
         // once the figure is out, the lamps belong to it
@@ -789,12 +803,20 @@ impl Stage {
                 if self.pt > 3.0 {
                     cx.snd.keep(Sfx::Whispers, 0.0, None, 0.1);
                     cx.snd.play(Sfx::TorchClick, 0.8);
+                    if let Some(d) = cx.mid("door_out") {
+                        cx.snd.play_at(Sfx::DoorCreak, 2.0, d);
+                    }
                     self.go("open");
                 }
             }
             _ => {
                 self.out.torch = if self.pt < 0.5 { self.flicker(33) } else { 0.85 };
-                self.out.gaze = None;
+                self.out.gaze = cx.mid("door_out");
+                let a = smoothstep(0.2, 3.6, self.pt) * 1.1;
+                self.swing(cx, "door_out", a, -self.axis);
+                if let Some(x) = self.out.moves.get("door_out").copied() {
+                    self.out.moves.insert("door_out_glass".into(), x);
+                }
             }
         }
         if self.near_exit(cx, 1.2) {
@@ -980,12 +1002,14 @@ impl Stage {
             }
             let s = &self.sitters[i];
             self.out.moves.insert(s.name.clone(), turned(s.base, s.pos, s.yaw));
+            self.out.gates.push((s.pos - vec3(0.3, 0.0, 0.3), s.pos + vec3(0.3, 1.2, 0.3)));
         }
     }
 
     fn chase(&mut self, cx: &mut Cx) {
         self.show("figure", vis::HIDDEN);
         self.show("door_ajar", vis::ALL);
+        self.out.gates.extend(CELL);
         cx.snd.keep(Sfx::CorridorTone, 0.8, None, 0.5);
         cx.snd.keep(Sfx::BreathRun, 0.8, None, 1.0);
         self.level("exit_glow", 1.0 + 0.6 * smoothstep(0.4, 1.0, self.progress(cx)));
