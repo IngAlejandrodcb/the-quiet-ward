@@ -43,13 +43,13 @@ pub fn integrated(x: &Stereo) -> f32 {
     lufs(mean(lufs(mean(-70.0)) - 10.0))
 }
 
-/// 4x oversampling filter: 4 phases of 12 taps, windowed sinc.
-fn phases() -> [[f32; 12]; 4] {
+/// 8x oversampling filter: 8 phases of 16 taps, windowed sinc.
+fn phases() -> [[f32; 16]; 8] {
     std::array::from_fn(|p| {
-        let mut h: [f32; 12] = std::array::from_fn(|i| {
-            let t = i as f32 - 5.0 - p as f32 * 0.25;
+        let mut h: [f32; 16] = std::array::from_fn(|i| {
+            let t = i as f32 - 7.0 - p as f32 * 0.125;
             let s = if t.abs() < 1e-6 { 1.0 } else { (std::f32::consts::PI * t).sin() / (std::f32::consts::PI * t) };
-            s * (0.5 + 0.5 * (std::f32::consts::PI * t / 6.6).cos())
+            s * (0.5 + 0.5 * (std::f32::consts::PI * t / 8.6).cos())
         });
         let g: f32 = h.iter().sum();
         h.iter_mut().for_each(|v| *v /= g);
@@ -67,8 +67,8 @@ pub fn envelope(x: &Stereo) -> Vec<f32> {
             for (j, o) in out.iter_mut().enumerate() {
                 let i = b * k + j;
                 *o = o.max(c[i].abs());
-                if i >= 5 && i + 7 <= n {
-                    let w = &c[i - 5..i + 7];
+                if i >= 7 && i + 9 <= n {
+                    let w = &c[i - 7..i + 9];
                     for p in &h[1..] {
                         *o = o.max(w.iter().zip(p).map(|(a, b)| a * b).sum::<f32>().abs());
                     }
@@ -92,9 +92,9 @@ pub fn limit(x: &mut Stereo, ceil: f32) {
         x.scale(db(-over));
     }
 }
-/// The same when the envelope is already at hand; leaves 0.15 dB of margin instead of checking again.
+/// The same when the envelope is already at hand; leaves 0.2 dB of margin instead of checking again.
 pub fn limit_known(x: &mut Stereo, env: &[f32], ceil: f32) {
-    let (c, n, look) = (db(ceil - 0.15), x.len(), sm(0.004));
+    let (c, n, look) = (db(ceil - 0.2), x.len(), sm(0.004));
     if env.iter().all(|e| *e <= c) {
         return;
     }

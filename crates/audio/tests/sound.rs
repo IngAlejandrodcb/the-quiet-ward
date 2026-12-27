@@ -84,6 +84,48 @@ fn odd_lengths() {
     }
 }
 
+/// True peak by another road than the limiter's own meter: 16 times oversampling through the FFT.
+fn peak16(x: &Stereo) -> f32 {
+    const N: usize = 1 << 13;
+    let (small, big) = (dsp::Fft::new(N), dsp::Fft::new(16 * N));
+    let mut most = 0.0f32;
+    for c in [&x.l, &x.r] {
+        for i in (0..c.len().saturating_sub(N)).step_by(N / 2) {
+            let (mut re, mut im) = (c[i..i + N].to_vec(), vec![0.0; N]);
+            if re.iter().all(|v| v.abs() < 0.7) {
+                continue;
+            }
+            small.run(&mut re, &mut im);
+            let (mut a, mut b) = (vec![0.0; 16 * N], vec![0.0; 16 * N]);
+            for k in 0..N {
+                let j = if k < N / 2 { k } else { 15 * N + k };
+                (a[j], b[j]) = (re[k], im[k]);
+            }
+            big.run(&mut b, &mut a);
+            // the edges of a block see its wrapped neighbour
+            most = a[4 * N..12 * N].iter().fold(most, |m, v| m.max(v.abs() / N as f32));
+        }
+    }
+    20.0 * most.max(1e-9).log10()
+}
+
+/// Hiss and high tones have the largest peaks between the samples: the limiter has to see those as well.
+#[test]
+fn limiter_holds() {
+    for (seed, f, tone) in [(1, 15000.0, 0.0), (2, 9000.0, 11990.0), (3, 6000.0, 15625.0)] {
+        let mut r = world::noise::Rng::new(seed);
+        let mut x = Stereo::new(48000);
+        x.map(|t, _, _| { let s = (std::f32::consts::TAU * tone * t + 0.8).sin(); (dsp::white(&mut r) * 1.6 + s, dsp::white(&mut r) * 1.6 + s) });
+        dsp::lowpass(&mut x.l, f);
+        dsp::lowpass(&mut x.r, f);
+        for (what, y) in [("limit", { let mut y = x.clone(); loud::limit(&mut y, -1.0); y }), ("limit_known", { let mut y = x.clone(); loud::limit_known(&mut y, &loud::envelope(&x), -1.0); y })] {
+            let (p, q) = (peak16(&y), loud::true_peak(&y));
+            assert!(p <= -1.0 && p > -1.8, "{what}, noise {seed}: {p} dBTP");
+            assert!((p - q).abs() < 0.12, "the meter reads {q}, the peak is {p}");
+        }
+    }
+}
+
 fn first(sec: f32) -> Vec<Cue> {
     sheet::cues().into_iter().filter(|c| c.t < sec).collect()
 }
@@ -95,7 +137,9 @@ fn mix_meets_the_target() {
     assert!(x.l.iter().chain(&x.r).all(|v| v.is_finite()));
     let (l, p) = (loud::integrated(&x), loud::true_peak(&x));
     assert!((l - mix::TARGET).abs() < 0.6, "{l} LUFS");
-    assert!(p <= mix::CEILING + 0.05, "{p} dBTP");
+    let p16 = peak16(&x);
+    assert!(p <= mix::CEILING && p16 <= mix::CEILING, "{p} dBTP, really {p16}");
+    assert!(p16 > mix::CEILING - 1.0, "the limiter is never reached: {p16}");
     // hush before the scare, then the scare
     let m = loud::windows(&x, 0.4);
     let at = |t: f32| m[(t / 0.025) as usize];

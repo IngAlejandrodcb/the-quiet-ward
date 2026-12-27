@@ -57,9 +57,9 @@ pub fn spec(s: Sfx) -> Spec {
     let lp = |len, level, bus, hall, room, a, b| Spec { looped: true, len, level, bus, hall, room, fade: (a, b) };
     let one = |len, level, hall, room| Spec { looped: false, len, level, bus: Fx, hall, room, fade: (0.0, 0.0) };
     match s {
-        RainOutside => lp(16.0, -25.0, Ambience, 0.0, 0.0, 0.5, 0.5),
+        RainOutside => lp(16.0, -26.5, Ambience, 0.0, 0.0, 0.5, 0.5),
         RainInside => lp(16.0, -36.0, Ambience, 0.10, 0.10, 0.5, 0.5),
-        Wind => lp(20.0, -33.0, Ambience, 0.05, 0.0, 1.0, 1.0),
+        Wind => lp(20.0, -34.0, Ambience, 0.05, 0.0, 1.0, 1.0),
         RoomTone => lp(12.0, -49.0, Ambience, 0.0, 0.15, 0.4, 0.4),
         CorridorTone => lp(20.0, -40.0, Ambience, 0.25, 0.0, 0.5, 0.5),
         WaterDrips => lp(20.0, -39.0, Ambience, 0.55, 0.05, 0.3, 0.6),

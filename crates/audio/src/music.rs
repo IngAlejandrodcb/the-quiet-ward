@@ -47,9 +47,16 @@ pub fn drone(n: usize, r: &mut Rng) -> Stereo {
     });
     // iron under strain: saturation adds the growl
     let shape = |x: f32| (x * 0.75 + 0.2).tanh() - 0.197;
+    let rate = 0.13f32.max(3.0 / dur);
+    let mut g = 1.0;
     for i in 0..n {
-        out.l[i] = 0.8 * shape(out.l[i]) + 0.55 * air.l[i];
-        out.r[i] = 0.8 * shape(out.r[i]) + 0.55 * air.r[i];
+        if i % 64 == 0 {
+            // it leans in and draws back, growling as it comes
+            let t = i as f32 / SR;
+            g = 2f32.powf(1.15 * wob_loop(t, dur, rate, s + 50) + 0.25 * wob_loop(t, dur, 3.1 * rate, s + 51));
+        }
+        out.l[i] = 0.8 * shape(out.l[i] * g) + 0.55 * air.l[i] * g;
+        out.r[i] = 0.8 * shape(out.r[i] * g) + 0.55 * air.r[i] * g;
     }
     out
 }
