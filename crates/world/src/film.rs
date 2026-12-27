@@ -334,7 +334,7 @@ fn dayroom(t: f32, s: &mut Shot) {
     let on = steps(&[(134.0, 1.0), (151.5, 0.3), (151.56, 1.3), (151.62, 0.0)], t);
     let lum = on * (0.8 + 0.35 * unit(hash((t * 24.0) as u32)));
     f.levels.push(("tv".into(), lum));
-    s.snow = 1.0 - 0.86 * smoothstep(141.6, 143.4, t) * (1.0 - smoothstep(149.4, 150.4, t));
+    s.snow = 1.0 - 0.92 * smoothstep(141.6, 143.4, t) * (1.0 - smoothstep(149.4, 150.4, t));
     f.torch.level = if t < 151.6 { 0.75 } else if t < 152.0 { stutter(t, 31) * 0.7 } else if t < 152.9 { 0.95 } else if t < 153.15 { 0.0 } else if t < 154.3 { 1.0 } else if t < 154.6 { stutter(t, 33) } else { 0.0 };
     // facing the set (-Z), then all facing us, then closer
     let turned = t > 147.5;
@@ -358,16 +358,26 @@ fn dayroom(t: f32, s: &mut Shot) {
     if (141.0..151.7).contains(&t) {
         // what the camera in the corner sees: us, and what is behind us
         let mut m = f.clone();
-        m.cam = Camera::look(vec3(0.9, 2.5, -0.3), vec3(0.0, 1.0, -8.5), 58.0);
+        m.cam = Camera::look(vec3(0.9, 2.5, -0.3), vec3(-0.1, 1.15, -8.5), 40.0);
         let e = f.cam.pos;
         m.moves.push(("explorer".into(), hinge(e.x, 0.0, e.z, 0.0)));
         m.shows.push(("explorer".into(), vis::ALL));
-        let z = -1.6 - 4.6 * smoothstep(143.2, 145.9, t);
-        m.moves.push(("figure".into(), hinge(0.15, 0.0, z, PI)));
+        // up the aisle, then out from behind us to stand at our shoulder
+        let z = -1.6 - 5.3 * smoothstep(143.2, 145.7, t);
+        let x = 0.15 - 0.57 * smoothstep(144.2, 145.5, t);
+        m.moves.push(("figure".into(), hinge(x, 0.0, z, PI)));
         m.shows.push(("figure".into(), if t > 142.8 && t < 146.6 { vis::ALL } else { vis::HIDDEN }));
         m.torch.pos = vec3(e.x + 0.25, 1.2, e.z - 0.45);
         m.torch.level = 0.8;
         s.monitor = Some(Box::new(m));
+        // we lean in to make it out, and the torch sinks: no glare on the glass
+        let k = smoothstep(142.3, 145.2, t) * (1.0 - smoothstep(145.95, 146.35, t));
+        let steady = Camera::look(f.cam.pos, vec3(-0.05, 1.03, -11.6), 13.0);
+        f.cam.rot = f.cam.rot.slerp(steady.rot, 0.72 * k);
+        f.cam.fov += (steady.fov - f.cam.fov) * k;
+        let k = smoothstep(142.2, 143.6, t) * (1.0 - smoothstep(145.95, 146.3, t));
+        let low = (vec3(0.25, 0.0, -9.9) - f.torch.pos).normalize();
+        f.torch.dir = f.torch.dir.lerp(low, k).normalize();
     }
 }
 

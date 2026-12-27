@@ -369,6 +369,13 @@ fn tv(a: &Args) -> Res<()> {
     let t = a.num("t", 0.0)?;
     let mut stage = Stage::new(Opts { shutter: 0.0, ..a.opts(176.0, 132.0, 8.0)? });
     let mut take = stage.shoot(((t * FPS) as u32).min(total() - 1));
+    // the picture itself where the film has a station
+    if let (Some(_), Some((_, tr, _))) = (&take.shot.monitor, &stage.set) {
+        if let Some((w, h, px)) = &tr.screen {
+            let px: Vec<u8> = px.iter().flat_map(|c| [c.x, c.y, c.z].map(|v| (tex::to_srgb(v.min(1.0)) * 255.0) as u8)).collect();
+            return save(a.get("out").unwrap_or("out/tv.png"), *w, *h, &px);
+        }
+    }
     let Some(b) = &mut take.buf else { return Err("nothing to see at that time".into()) };
     if let Some(mut d) = Denoiser::new() {
         d.run(b);
