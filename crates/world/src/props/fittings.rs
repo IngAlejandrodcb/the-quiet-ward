@@ -57,6 +57,33 @@ fn board(m: &mut Mesh, lo: Vec3, hi: Vec3, r: f32, across: bool, mat: M) {
     m.add(&b, ID);
 }
 
+/// Smooth, then drop triangles without area (they carry no usable normal).
+fn finish(mut b: Mesh, angle: f32) -> Mesh {
+    let flat = |t: &[u32; 3]| {
+        let [p, q, r] = t.map(|i| b.v[i as usize].p);
+        (q - p).cross(r - p).length_squared() < 1e-19
+    };
+    let keep: Vec<bool> = b.t.iter().map(|t| !flat(t)).collect();
+    let mut k = keep.iter();
+    b.t.retain(|_| *k.next().unwrap_or(&true));
+    let mut k = keep.iter();
+    b.m.retain(|_| *k.next().unwrap_or(&true));
+    b.smooth(angle);
+    b
+}
+/// Give a one-sided sheet a reverse of material `mat`, a hair behind it.
+fn backed(mut m: Mesh, mat: M) -> Mesh {
+    let mut b = m.clone().painted(mat);
+    for v in &mut b.v {
+        v.p -= v.n * 0.00025;
+        v.n = -v.n;
+        v.uv = vec2(v.p.x + v.p.z, v.p.y);
+    }
+    b.t.iter_mut().for_each(|t| t.swap(1, 2));
+    m.add(&b, ID);
+    m
+}
+
 /// Sweep an open profile along a path lying in a plane with normal `n`, mitred at the corners.
 /// Profile points are (outwards to the left of travel, up along `n`), listed with x increasing.
 fn sweep(m: &mut Mesh, path: &[Vec3], closed: bool, n: Vec3, prof: &[Vec2], mat: M) {
@@ -104,8 +131,7 @@ fn sweep(m: &mut Mesh, path: &[Vec3], closed: bool, n: Vec3, prof: &[Vec2], mat:
         }
         run += a.distance(e);
     }
-    b.smooth(38.0);
-    m.add(&b, ID);
+    m.add(&finish(b, 38.0), ID);
 }
 /// Corners of a rectangle in the plane z, in the order `sweep` wants for "outwards = away from the middle".
 fn loop_xy(lo: Vec2, hi: Vec2, z: f32) -> [Vec3; 4] {
@@ -156,8 +182,7 @@ fn loft(m: &mut Mesh, rings: &[Vec<Vec3>], caps: [bool; 2], angle: f32, mat: M) 
             }
         }
     }
-    b.smooth(angle);
-    m.add(&b, ID);
+    m.add(&finish(b, angle), ID);
 }
 /// Ellipse with half-axes `x`, `y`.
 fn oval(c: Vec3, x: Vec3, y: Vec3, n: usize) -> Vec<Vec3> {
@@ -438,7 +463,7 @@ fn fine(m: &mut Mesh, k: f32) {
 
 // ================================================================ doors
 
-/// Half the width of paint and timber added outside the clear opening by `door_frame`'s lining.
+/// Thickness of `door_frame`'s lining: cut the hole in the wall this much wider on each side, and higher.
 pub const LINING: f32 = 0.032;
 const ARCH: f32 = 0.092;
 
@@ -491,13 +516,13 @@ pub fn door_frame(w: f32, h: f32, depth: f32) -> Mesh {
     }
     // threshold, dished by eighty years of feet
     let mut t = Mesh::new();
-    t.bevel_box(vec3(-x, -0.012, -d - 0.004), vec3(x, 0.012, d + 0.004), 0.006, BARE);
-    let mut dish = Mesh::new();
-    dish.quad(vec3(-x + 0.004, 0.0121, d), vec3(w - 0.008, 0.0, 0.0), vec3(0.0, 0.0, -depth), 0.06, BARE);
-    dish.deform(|p| p - Vec3::Y * 0.0);
+    t.cuboid_cells(vec3(-x, -0.012, -d - 0.004), vec3(x, 0.012, d + 0.004), 0.045, BARE);
+    t.deform(|p| {
+        let worn = 0.0065 * (1.0 - (p.x / x).powi(2)).max(0.0) + 0.004 * smoothstep(d - 0.02, d + 0.004, p.z.abs());
+        p - Vec3::Y * worn * smoothstep(0.0, 0.012, p.y)
+    });
     m.add(&t, ID);
-    m.add(&dish, ID);
-    // brass strike plate and two hinge leaves let into the jambs
+    // brass strike plate let into the jamb
     let z = d - 0.024;
     m.bevel_box(vec3(x - 0.0008, 0.94, z - 0.013), vec3(x + 0.001, 1.09, z + 0.013), 0.0004, M::Brass);
     m.cuboid(vec3(x - 0.0011, 1.030, z - 0.007), vec3(x, 1.062, z + 0.007), M::Void);
@@ -797,8 +822,7 @@ fn iron_door() -> Mesh {
     let (cx, cy, hw, hh) = spy_hole(2);
     let spy = (vec2(cx - hw, cy - hh), vec2(cx + hw, cy + hh));
     let hatch = (vec2(0.285, 0.965), vec2(0.635, 1.165));
-    let core = (vec2(0.285, 0.965) + 0.0, vec2(0.635, 1.165));
-    holed(&mut m, vec3(0.0, 0.008, -h), vec3(DW, DH, h), &[spy, core], M::WoodDark);
+    holed(&mut m, vec3(0.0, 0.008, -h), vec3(DW, DH, h), &[spy, hatch], M::WoodDark);
     // three lapped sheets a side, each slightly buckled
     let sheets = [(0.008f32, 0.730f32), (0.690, 1.400), (1.360, DH)];
     for s in [1.0f32, -1.0] {
@@ -996,6 +1020,21 @@ impl Sash {
     }
 }
 
+/// Fracture face of a broken edge: white, a couple of millimetres wide, catching any light.
+fn edge_strip(m: &mut Mesh, a: Vec2, b: Vec2, z: f32) {
+    let d = (b - a).normalize_or(Vec2::X).perp() * 0.00032;
+    for s in [1.0f32, -1.0] {
+        let zz = z + s * 0.0011;
+        let q = [a - d, b - d, b + d, a + d].map(|p| m.vert(p.extend(zz), Vec3::Z * s, p));
+        if s > 0.0 {
+            m.tri(q[0], q[1], q[2], OPAL);
+            m.tri(q[0], q[2], q[3], OPAL);
+        } else {
+            m.tri(q[0], q[2], q[1], OPAL);
+            m.tri(q[0], q[3], q[2], OPAL);
+        }
+    }
+}
 /// Old drawn glass for a set of panes: slightly wavy, cracked, or down to the shards.
 fn glaze(lights: &[Light]) -> Mesh {
     let mut m = Mesh::new();
@@ -1048,6 +1087,7 @@ fn glaze(lights: &[Light]) -> Mesh {
                 let dz = r.range(-0.0005, 0.0005);
                 let q = [hit, rim[i], rim[(i + 1) % n]].map(|p| m.vert(p.extend(l.z + dz), tilt, p));
                 m.tri(q[0], q[1], q[2], g);
+                edge_strip(&mut m, hit, rim[i], l.z);
             }
             continue;
         }
@@ -1066,8 +1106,7 @@ fn glaze(lights: &[Light]) -> Mesh {
             let v = [p, q, b, a].map(|p| m.vert(p.extend(l.z), wave(p), p));
             m.tri(v[0], v[1], v[2], g);
             m.tri(v[0], v[2], v[3], g);
-            // the broken edge has thickness: that is what glints
-            m.quad(b.extend(l.z - 0.0014), (a - b).extend(0.0), Vec3::Z * 0.0028, 9.0, g);
+            edge_strip(&mut m, a, b, l.z);
         }
     }
     m
@@ -1118,7 +1157,7 @@ pub fn window(w: f32, h: f32, variant: u32) -> Mesh {
         s.frame(&mut f, mat);
         // the glass goes with the frame, so any settling must stay inside the putty line
         let lean = if v == 0 && i == 0 { 0.0012 } else { 0.0 };
-        m.add(&f, turn(vec3(0.0, 0.0, 0.0), rz(lean)));
+        m.add(&f, Affine3A::from_quat(rz(lean)));
     }
     // plaster reveal inside, brick outside, box frame between
     let (z1, z0) = (-0.145, -0.262);
@@ -1308,7 +1347,7 @@ pub fn double_door_leaf(left: bool) -> Mesh {
     hinges(&mut m, &[0.24, 1.20, 2.16], FT, 0.127, M::Steel);
     m.add(&kick_plate(0.020, FW - 0.020, 0.024, 0.262, h, M::Steel), ID);
     fine(&mut m, 2.0);
-    wear(&mut m, mat, &[(0.0, CREAM), (0.035, BARE)], 14.0, 0.0140, if left { 61 } else { 67 }, |p, n| {
+    wear(&mut m, mat, &[(0.0, CREAM), (0.035, BARE)], 14.0, 0.0170, if left { 61 } else { 67 }, |p, n| {
         let glazed = p.y > 1.175 && p.x > 0.112 && p.x < FW - 0.112;
         if glazed || (p.z > 0.0 && p.y < 0.255 && p.x > 0.03) || n.y.abs() > 0.8 || p.z.abs() < 0.0238 && p.x > 0.004 && p.x < FW - 0.004 {
             return 1.0;
@@ -1392,10 +1431,19 @@ pub fn radiator(sections: u32) -> Mesh {
     m
 }
 
+/// Cut long straights into spans of at most `step`, so a run can be warped (the `twist` set).
+fn split(pts: &[Vec3], step: f32) -> Vec<Vec3> {
+    let spans = pts.windows(2).flat_map(|w| {
+        let n = (w[0].distance(w[1]) / step).ceil().max(1.0) as usize;
+        (0..n).map(move |i| w[0].lerp(w[1], i as f32 / n as f32))
+    });
+    spans.chain(pts.last().copied()).collect()
+}
+
 /// Pipe of radius `r` along `pts` with rounded bends and a socket at both ends of every straight.
 pub fn pipe(m: &mut Mesh, pts: &[Vec3], r: f32, mat: M) {
     let seg = if r > 0.03 { 18 } else { 12 };
-    m.tube(&bend(pts, r * 3.0, 6), r, seg, mat);
+    m.tube(&split(&bend(pts, r * 3.0, 6), 0.5), r, seg, mat);
     let sock = |m: &mut Mesh, p: Vec3, d: Vec3| {
         spin(m, on(p, d), &[(r, -0.001), (r * 1.22, 0.001), (r * 1.26, r * 0.35), (r * 1.17, r * 0.5), (r * 1.17, r * 1.7), (r * 1.26, r * 1.85), (r * 1.22, r * 2.2), (r, r * 2.25)], seg, mat);
     };
@@ -1429,13 +1477,15 @@ fn lagging(c: Vec2, r: f32, z0: f32, z1: f32, gap: (f32, f32), seed: u32) -> Mes
                         let th = i as f32 / seg as f32 * TAU;
                         let dir = vec2(th.cos(), th.sin());
                         // frayed ends run back unevenly
-                        let f = 0.10 * (vnoise2(dir * 2.3 + seed as f32, 0, seed) - 0.3);
+                        let f = 0.050 * vnoise2(dir * 1.1 + seed as f32, 0, seed) + 0.012 * vnoise2(dir * 4.0, 0, seed + 3);
                         let z = lerp(a, b, t) + if rag_a { f * near(t * (b - a), 0.06) } else { 0.0 } - if rag_b { f * near((1.0 - t) * (b - a), 0.06) } else { 0.0 };
                         let wrap = (z / 0.085 + i as f32 / seg as f32).rem_euclid(1.0);
                         let lump = fbm3(vec3(dir.x, dir.y, z * 3.0) * 1.7, 3, seed + 1) - 0.5;
                         // water has pulled it down at the belly
                         let sag = 0.010 * (-dir.y).max(0.0) * vnoise2(vec2(z * 1.3, 0.0), 0, seed + 2);
-                        let q = c + dir * (r + 0.0035 * wrap + 0.012 * lump + sag);
+                        // plaster crumbles thin towards the tear
+                        let end = if rag_a { near(t * (b - a), 0.030) } else { 0.0 } + if rag_b { near((1.0 - t) * (b - a), 0.030) } else { 0.0 };
+                        let q = c + dir * (r * (1.0 - 0.22 * end) + 0.0035 * wrap + 0.012 * lump + sag);
                         q.extend(z)
                     })
                     .collect()
@@ -1446,6 +1496,7 @@ fn lagging(c: Vec2, r: f32, z0: f32, z1: f32, gap: (f32, f32), seed: u32) -> Mes
     part(&mut m, z0, gap.0, false, true);
     part(&mut m, gap.1, z1, true, false);
     // strips that have let go
+    let mut strips = Mesh::new();
     let mut g = Rng::new(seed + 5);
     for k in 0..3 {
         let z = if k % 2 == 0 { gap.0 - 0.02 } else { gap.1 + 0.02 } + g.range(-0.03, 0.03);
@@ -1454,20 +1505,21 @@ fn lagging(c: Vec2, r: f32, z0: f32, z1: f32, gap: (f32, f32), seed: u32) -> Mes
         let sw = g.range(-0.05, 0.05);
         let y0 = c.y - r * 0.80;
         let pts = curve(&[vec3(c.x + x, y0 + 0.004, z), vec3(c.x + x * 1.1, y0 - l * 0.35, z + sw * 0.3), vec3(c.x + x + sw * 0.4, y0 - l * 0.7, z + sw), vec3(c.x + x + sw * 0.2, y0 - l, z + sw * 0.7)], 4);
-        let base = m.v.len() as u32;
+        let base = strips.v.len() as u32;
         for (i, p) in pts.iter().enumerate() {
             let a = k as f32 + i as f32 * 0.22 * sw.signum();
             let d = vec3(a.cos(), 0.0, a.sin()) * w * 0.5 * (1.0 - 0.6 * (i as f32 / pts.len() as f32));
-            m.vert(*p - d, Vec3::Z, vec2(0.0, i as f32 * 0.03));
-            m.vert(*p + d, Vec3::Z, vec2(w, i as f32 * 0.03));
+            strips.vert(*p - d, Vec3::Z, vec2(0.0, i as f32 * 0.03));
+            strips.vert(*p + d, Vec3::Z, vec2(w, i as f32 * 0.03));
         }
         for i in 0..pts.len() as u32 - 1 {
             let a = base + i * 2;
-            m.tri(a, a + 1, a + 3, M::Mattress);
-            m.tri(a, a + 3, a + 2, M::Mattress);
+            strips.tri(a, a + 1, a + 3, M::Mattress);
+            strips.tri(a, a + 3, a + 2, M::Mattress);
         }
     }
-    m.smooth(60.0);
+    strips.smooth(60.0);
+    m.add(&backed(strips, M::Mattress), ID);
     m
 }
 
@@ -1478,7 +1530,7 @@ pub fn ceiling_pipes(len: f32) -> Mesh {
     let l = len * 0.5;
     let mut r = Rng::new((len * 100.0) as u32);
     let main = vec2(-0.105, -0.205);
-    m.tube(&[main.extend(-l), main.extend(l)], 0.030, 14, M::Rust);
+    m.tube(&split(&[main.extend(-l), main.extend(l)], 0.5), 0.030, 14, M::Rust);
     let g = -l + len * r.range(0.35, 0.6);
     m.add(&lagging(main, 0.057, -l, l, (g, g + r.range(0.22, 0.45)), 800 + len as u32), ID);
     let mut z = -l + 0.25;
@@ -1494,15 +1546,11 @@ pub fn ceiling_pipes(len: f32) -> Mesh {
     pipe(&mut branch, &[vec3(0.030, -0.236, -l), vec3(0.030, -0.236, l)], 0.0215, M::Rust);
     pipe(&mut branch, &[vec3(0.100, -0.243, -l), vec3(0.100, -0.243, l)], 0.0135, M::MetalPaint);
     pipe(&mut branch, &[vec3(0.150, -0.247, -l), vec3(0.150, -0.247, l)], 0.0100, M::Steel);
-    // everything sags a little between supports
+    m.add(&branch, ID);
     let n = (len / 1.7).ceil().max(1.0);
     let step = len / n;
-    let sag = |z: f32| ((z + l) / step - 0.5).rem_euclid(1.0) - 0.5;
-    branch.deform(|p| p);
-    m.add(&branch, ID);
     for i in 0..n as i32 {
         let z = -l + (i as f32 + 0.5) * step;
-        debug_assert!(sag(z).abs() < 0.51);
         // angle iron on two drop rods
         let y = -0.258;
         m.bevel_box(vec3(-0.205, y - 0.0045, z - 0.018), vec3(0.205, y, z + 0.018), 0.001, M::Rust);
@@ -1609,10 +1657,10 @@ pub fn ceiling_lamp() -> Mesh {
         m.tube(&pts, 0.0023, 6, M::ClothDark);
     }
     // lampholder: bakelite skirt, brass cap and shade ring
-    spin(&mut m, at(0.0, end - 0.052, 0.0), &[(0.0165, 0.0), (0.0175, 0.004), (0.0175, 0.024), (0.0140, 0.030), (0.0140, 0.042), (0.0100, 0.050), (0.0045, 0.054), (0.0040, 0.064)], 20, M::Bakelite);
+    spin(&mut m, at(0.0, end - 0.052, 0.0), &[(0.0, 0.002), (0.0140, 0.002), (0.0165, 0.0), (0.0175, 0.004), (0.0175, 0.024), (0.0140, 0.030), (0.0140, 0.042), (0.0100, 0.050), (0.0045, 0.054), (0.0040, 0.064), (0.0, 0.064)], 20, M::Bakelite);
     for k in 0..2 {
         let y = end - 0.024 - 0.016 * k as f32;
-        spin(&mut m, at(0.0, y, 0.0), &[(0.0185, 0.0), (0.0225, 0.002), (0.0225, 0.007), (0.0185, 0.009)], 20, if k == 0 { M::Brass } else { M::Bakelite });
+        spin(&mut m, at(0.0, y, 0.0), &[(0.0130, 0.0), (0.0225, 0.002), (0.0225, 0.007), (0.0130, 0.009)], 20, if k == 0 { M::Brass } else { M::Bakelite });
     }
     spin(&mut m, at(0.0, end - 0.080, 0.0), &[(0.0125, 0.0), (0.0130, 0.028)], 16, M::Brass);
     // shade, spun from sheet iron: gallery, dome, flared brim with a rolled edge
@@ -1652,8 +1700,7 @@ pub fn fluorescent(broken: bool) -> Mesh {
     let sec = [vec2(-0.105, -0.034), vec2(-0.107, -0.030), vec2(-0.050, -0.020), vec2(-0.044, -0.003), vec2(-0.040, 0.0), vec2(0.040, 0.0), vec2(0.044, -0.003), vec2(0.050, -0.020), vec2(0.107, -0.030), vec2(0.105, -0.034), vec2(0.046, -0.026), vec2(0.040, -0.044), vec2(-0.040, -0.044), vec2(-0.046, -0.026)];
     let rings: Vec<Vec<Vec3>> = (0..=10).map(|i| i as f32 / 10.0 * 2.0 * l - l).map(|z| sec.iter().rev().map(|p| p.extend(z)).collect()).collect();
     let mut body = Mesh::new();
-    // the section runs clockwise seen from -Z, so walk it the other way for outward faces
-    loft(&mut body, &rings.iter().map(|r| r.iter().rev().copied().collect()).collect::<Vec<Vec<Vec3>>>(), [false, false], 25.0, e);
+    loft(&mut body, &rings, [false, false], 25.0, e);
     for s in [-1.0f32, 1.0] {
         // end caps and lampholders
         body.bevel_box(vec3(-0.046, -0.045, s * l - 0.0015), vec3(0.046, 0.0, s * l + 0.0015), 0.001, e);
@@ -1810,7 +1857,7 @@ pub fn crt_tv() -> Mesh {
     // bent-ply shell, one sheet of veneer wrapped round the box
     let mut shell = Mesh::new();
     let rr = |z: f32, e: f32| round_rect(c + Vec3::Z * z, Vec3::X, Vec3::Y, half - e, 0.030 - e * 0.8, 6);
-    loft(&mut shell, &[rr(-0.170, 0.0), rr(0.020, 0.0), rr(0.1980, 0.0), rr(0.2032, 0.0014), rr(0.2058, 0.0048), rr(0.2060, 0.0130), rr(0.2040, 0.0164), rr(0.1990, 0.0180), rr(0.1800, 0.0180)], [false, false], 40.0, wood);
+    loft(&mut shell, &[rr(-0.140, 0.0190), rr(-0.1680, 0.0190), rr(-0.1700, 0.0170), rr(-0.1700, 0.0020), rr(-0.1680, 0.0), rr(0.020, 0.0), rr(0.1980, 0.0), rr(0.2032, 0.0014), rr(0.2058, 0.0048), rr(0.2060, 0.0130), rr(0.2040, 0.0164), rr(0.1990, 0.0180), rr(0.1800, 0.0180)], [false, false], 40.0, wood);
     for v in &mut shell.v {
         v.uv = vec2(v.uv.y, v.uv.x);
     }
@@ -2072,7 +2119,7 @@ pub fn name_letters(width: f32) -> Mesh {
         for c in [vec2(lerp(lo.x, hi.x, 0.35), lerp(lo.y, hi.y, 0.93)), vec2(lerp(lo.x, hi.x, 0.35), lerp(lo.y, hi.y, 0.05))] {
             l.cylinder(vec3(c.x, c.y, 0.0), vec3(c.x, c.y, 0.032), 0.006, 8, M::Rust);
         }
-        let hang = if i == 7 { turn(vec3(lo.x, hi.y, 0.0), rz(-0.30)) * at(-lo.x, -hi.y, 0.0) } else { turn(Vec3::ZERO, rz(0.0)) };
+        let hang = if i == 7 { turn(vec3(lo.x, hi.y, 0.0), rz(-0.30)) * at(-lo.x, -hi.y, 0.0) } else { ID };
         m.add(&l, hang);
     }
     m
@@ -2220,7 +2267,7 @@ fn sheet(kind: Sign, curl: [f32; 4], cockle: f32, seed: u32) -> Mesh {
         }
     }
     m.smooth(70.0);
-    m
+    backed(m, M::Paper)
 }
 /// Paper pinned to a wall: centred on the origin, facing +Z, size `signs::cell(kind).size`. The bottom
 /// corners have come loose and rolled.
@@ -2446,7 +2493,8 @@ pub fn fire_bucket() -> Mesh {
     let top = h + 0.006;
     ring(&mut m, vec3(0.0, top, 0.0), Vec3::Y, r1 + 0.001, 0.0038, 44, M::Rust);
     ring(&mut m, vec3(0.0, 0.005, 0.0), Vec3::Y, r0, 0.0048, 36, M::Rust);
-    spin(&mut m, ID, &[(0.1235, 0.190), (0.1390, top)], 40, M::Rust);
+    spin(&mut m, ID, &[(0.1390, top), (0.1235, 0.190)], 40, M::Rust);
+    spin(&mut m, ID, &[(0.0, 0.010), (r0 - 0.001, 0.010)], 36, M::Rust);
     // sand, sunk and pitted, with the night staff's cigarette ends
     let mut s = Mesh::new();
     let (rs, cells) = (0.1240, 20);
@@ -2464,8 +2512,7 @@ pub fn fire_bucket() -> Mesh {
             s.tri(a, a + 38, a + 37, M::Ground);
         }
     }
-    s.smooth(80.0);
-    m.add(&s, ID);
+    m.add(&finish(s, 80.0), ID);
     let mut g = Rng::new(44);
     for _ in 0..9 {
         let p = Vec2::from_angle(g.f() * TAU) * g.range(0.01, 0.10);
