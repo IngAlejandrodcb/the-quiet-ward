@@ -72,6 +72,12 @@ fn surf(nu: u32, nv: u32, mat: M, f: impl Fn(f32, f32) -> (Vec3, Vec2)) -> Mesh 
     b.smooth(50.0);
     b
 }
+/// The same surface seen from the other side.
+fn turned_over(mut m: Mesh) -> Mesh {
+    m.t.iter_mut().for_each(|t| t.swap(1, 2));
+    m.v.iter_mut().for_each(|v| v.n = -v.n);
+    m
+}
 /// Ring of round section about `axis`: tyres, hand rims, stool rings.
 fn torus(m: &mut Mesh, c: Vec3, axis: Vec3, big: f32, r: f32, seg: (u32, u32), mat: M) {
     let b = surf(seg.1, seg.0, mat, |j, i| {
@@ -1019,7 +1025,7 @@ pub struct WheelchairParts {
     pub hub: Vec3,
 }
 
-/// 1940s hospital wheelchair, 0.70 wide x 1.02 deep x 1.14 m high, front +Z, seat at y = 0.51.
+/// 1940s hospital wheelchair, 0.68 wide x 0.98 deep x 1.16 m high, front +Z, seat at y = 0.51.
 pub fn wheelchair() -> Mesh {
     let p = wheelchair_parts();
     let mut m = p.body;
@@ -1132,7 +1138,7 @@ pub fn wheelchair_parts() -> WheelchairParts {
         (vec3(x, 0.503 - 0.034 * d + crease(x, z) * (d + 0.1) - 0.024 * roll * roll, z - 0.006 * roll), vec2(x, z))
     });
     m.add(&seat, Affine3A::IDENTITY);
-    m.add(&seat, Affine3A::from_scale_rotation_translation(vec3(1.0, 1.0, 1.0), Quat::IDENTITY, vec3(0.0, -0.005, 0.0)));
+    m.add(&turned_over(seat), at(0.0, -0.005, 0.0));
     for s in [-1.0f32, 1.0] {
         board(&mut m, vec3(s * 0.196, 0.478, -0.196), vec3(s * 0.219, 0.500, 0.212), wood);
         for i in 0..14 {
@@ -1184,7 +1190,7 @@ fn cane(w: f32, h: f32, hole: Vec2, tear: f32, seed: u32) -> Mesh {
         let count = (reach / gap) as i32;
         for i in -count..=count {
             for pair in if k < 2 { &[-0.0016f32, 0.0016][..] } else { &[0.0][..] } {
-                let c = n * (i as f32 * gap + if k < 2 { 0.0 } else { 0.0 } + pair + g.range(-0.0004, 0.0004));
+                let c = n * (i as f32 * gap + pair + g.range(-0.0004, 0.0004));
                 // clip the line c + d t to the panel
                 let (mut t0, mut t1) = (-9.0f32, 9.0f32);
                 for a in 0..2 {
@@ -1351,7 +1357,6 @@ pub fn bathtub() -> Mesh {
         let p = tub_ring(a, grow(tub_section(y + 0.012), 0.013 + wave(a + 3.0, y)));
         (p + Vec3::Y * y, vec2(len, -y - (0.35 - p.x.abs()).max(0.0)))
     });
-    // surf faces dP/du x dP/dv: going round clockwise from above, so walk it backwards
     m.add(&shell, Affine3A::IDENTITY);
     // ball feet on cast brackets
     for (sx, z) in [(-1.0f32, -0.52f32), (1.0, -0.52), (-1.0, 0.62), (1.0, 0.62)] {
@@ -1590,7 +1595,7 @@ pub fn gurney() -> Mesh {
         -0.010 * hollow(x * 1.3, z) / 0.03 + 0.0036 * (ridge2(vec2(x * 7.0, z * 13.0), 0, 3, 61) - 0.45) - 0.004 * (-((z.abs() - 0.46) / 0.012).powi(2)).exp()
     });
     m.add(&pad, at(0.0, 0.786, 0.0));
-    let seam: Vec<Vec3> = rrect(0.268, 0.940, 0.022, 4).into_iter().flat_map(|p| [p + Vec3::Y * 0.819]).collect();
+    let seam: Vec<Vec3> = rrect(0.268, 0.940, 0.022, 4).into_iter().map(|p| p + Vec3::Y * 0.819).collect();
     m.tube(&seam, 0.0042, 7, M::Leather);
     // straps: one buckled across, one undone with both ends hanging
     let y = |x: f32| 0.857 - 0.004 * (1.0 - (x / 0.27f32).powi(2)) + 0.002;
@@ -1639,8 +1644,7 @@ pub fn instrument_trolley() -> Mesh {
     m.add(&shelf(0.815, 0.002), Affine3A::IDENTITY);
     m.add(&shelf(0.300, 0.006), posed(vec3(0.0, 0.0, 0.0), vec3(0.0, 0.0, 0.6)));
     // gallery rail and push bar
-    let gal = |z: f32| [vec3(-hx, 0.862, z), vec3(hx, 0.862, z)];
-    rod(&mut m, gal(-hz)[0], gal(-hz)[1], 0.0045, M::Chrome);
+    rod(&mut m, vec3(-hx, 0.862, -hz), vec3(hx, 0.862, -hz), 0.0045, M::Chrome);
     pipe(&mut m, &[vec3(hx, 0.79, -hz * 0.75), vec3(hx + 0.075, 0.83, -hz * 0.75), vec3(hx + 0.075, 0.83, hz * 0.75), vec3(hx, 0.79, hz * 0.75)], 0.0085, 0.045, M::Chrome);
     settle(&mut m, 0.002, 41);
     for (i, (x, z)) in [(-hx, -hz), (hx, -hz), (-hx, hz), (hx, hz)].into_iter().enumerate() {
@@ -2006,9 +2010,7 @@ pub fn desk() -> Mesh {
         for (i, h) in [0.255f32, 0.180, 0.165].into_iter().enumerate() {
             let out = match (s > 0.0, i) { (true, 1) => 0.23, (true, 2) => 0.018, (false, 0) => 0.012, _ => 0.0 };
             let mut d = drawer(0.358, h - 0.006, 0.60, w, CANE);
-            for v in [0.0] {
-                d.add(&pull(0.095, M::Brass), posed(vec3(v, h * 0.54, 0.0), vec3(0.0, 0.0, if i == 2 && s < 0.0 { 9.0 } else { 0.0 })));
-            }
+            d.add(&pull(0.095, M::Brass), posed(vec3(0.0, h * 0.54, 0.0), vec3(0.0, 0.0, if i == 2 && s < 0.0 { 9.0 } else { 0.0 })));
             turned(&mut d, vec3(0.0, h * 0.82, -0.001), Vec3::Z, &[(0.0085, 0.0), (0.008, 0.0025), (0.003, 0.003), (0.0, 0.001)], 14, M::Brass);
             if out > 0.1 {
                 d.add(&papers(9, 0.12, 0.26, 21), at(0.0, 0.022, -0.27));
