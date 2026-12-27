@@ -162,8 +162,15 @@ materials! {
     SkyGlow = Material { emit: vec3(0.05, 0.075, 0.11), ..BASE };
     /// Pure black, no reflection: voids.
     Void = Material { tint: vec3(0.0, 0.0, 0.0), rough_mul: 1.0, grime: 0.0, ..BASE };
+    // ---- outside
+    /// Weathered limestone dressings.
+    Stone = Material { tex: T::Concrete, uv: 0.4, tint: vec3(1.05, 0.98, 0.84), grime: 0.7, ..BASE };
+    /// Wet roofing slate.
+    Slate = Material { tex: T::Concrete, uv: 0.9, tint: vec3(0.20, 0.22, 0.26), rough_mul: 0.55, grime: 0.3, ..BASE };
     // ---- the clean 1962 hospital (final scene)
     CleanWall = Material { tex: T::Paint, uv: 0.5, tint: vec3(0.72, 0.76, 0.70), bump: 0.4, grime: 0.05, ..BASE };
+    CleanGreen = Material { tex: T::Paint, uv: 0.5, tint: vec3(0.40, 0.54, 0.45), bump: 0.4, grime: 0.04, ..BASE };
+    CleanWood = Material { tex: T::Enamel, uv: 0.5, tint: vec3(0.80, 0.80, 0.75), bump: 0.4, grime: 0.03, ..BASE };
     CleanFloor = Material { tex: T::Lino, uv: 0.5, tint: vec3(0.55, 0.60, 0.54), rough_mul: 0.45, bump: 0.3, grime: 0.05, ..BASE };
     CleanSheet = Material { tex: T::Cloth, uv: 2.0, tint: vec3(0.86, 0.86, 0.84), kind: Kind::Cloth, grime: 0.0, ..BASE };
 }

@@ -163,7 +163,7 @@ pub fn build() -> Set {
     (o.vis, o.glow) = (vis::NO_SHADOW, "exit_glow".into());
     s.light("exit_glow", LightKind::Rect { u: vec3(1.6, 0.0, 0.0), v: vec3(0.0, 1.4, 0.0) }, vec3(0.0, 1.4, -46.8), Vec3::Z, vec3(9.0, 10.0, 9.6), 0.0);
     let id = s.mesh(cache::mesh("ward door 0", || fittings::ward_door(0)));
-    s.actor("door_ajar", id, at_yaw(-1.4, 0.0, -17.42, -std::f32::consts::FRAC_PI_2 + 0.04));
+    s.actor("door_ajar", id, at_yaw(-1.4, 0.0, -16.5, std::f32::consts::FRAC_PI_2 - 0.04));
     let id = s.mesh(cache::mesh("tall 0", || figures::tall_figure(0)));
     s.actor("figure", id, at(0.0, 0.0, -40.0)).vis = vis::HIDDEN;
     s.mark("spawn", vec3(0.0, 0.0, -0.8), 0.0);

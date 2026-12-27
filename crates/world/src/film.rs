@@ -391,6 +391,9 @@ fn twist_take(t: f32, s: &mut Shot) {
     let level = if t < 112.5 { 0.0 } else if t < 113.1 { stutter(t, 14) } else if t < 133.3 { 1.0 } else { stutter(t, 15) * (1.0 - smoothstep(133.3, 133.9, t)) };
     s.frame.torch = torch_for(t, &s.frame.cam, lag, level, 1.0);
     s.frame.levels.push(("end_light".into(), smoothstep(119.0, 125.0, t) * (1.0 - smoothstep(133.2, 133.6, t))));
+    for i in 0..12 {
+        s.frame.moves.push((format!("float_{i}"), crate::sets::twist::float_at(i, t)));
+    }
     s.look.fade = smoothstep(112.3, 112.6, t) * (1.0 - smoothstep(133.6, 134.0, t));
     s.look.glitch = smoothstep(130.0, 133.5, t) * 0.5;
 }

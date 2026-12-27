@@ -405,3 +405,12 @@ pub fn bend(pts: &[Vec3], r: f32, seg: usize) -> Vec<Vec3> {
     o.push(*pts.last().unwrap());
     o
 }
+
+impl Mesh {
+    /// `lathe` with its axis standing at `p`.
+    pub fn lathe_at(&mut self, prof: &[(f32, f32)], seg: u32, m: M, p: Vec3) -> &mut Self {
+        let mut l = Mesh::new();
+        l.lathe(prof, seg, m);
+        self.add(&l, Affine3A::from_translation(p))
+    }
+}
