@@ -157,8 +157,9 @@ fn rnd(id: u32, k: u32) -> f32 {
     unit(hash(id ^ k.wrapping_mul(0x9e3779b9)))
 }
 
-/// Nearest feature point: distance, its hash, and true distance to the cell border (all in cells).
+/// Nearest feature point: offset to it, distance, its hash, and true distance to the cell border (all in cells).
 struct Cell {
+    o: Vec2,
     d: f32,
     id: u32,
     edge: f32,
@@ -187,7 +188,7 @@ fn cells(p: Vec2, n: (i32, i32), jit: f32, s: u32) -> Cell {
             }
         }
     }
-    Cell { d: a.0.sqrt(), id: hash(a.2), edge: (b.0 - a.0) / (2.0 * a.1.distance(b.1).max(1e-3)) }
+    Cell { o: a.1, d: a.0.sqrt(), id: hash(a.2), edge: (b.0 - a.0) / (2.0 * a.1.distance(b.1).max(1e-3)) }
 }
 /// Crack network: 1 in the crack. `w` is the half-width in cells, varied and interrupted along its length.
 fn cracks(p: Vec2, n: (i32, i32), w: f32, keep: f32, s: u32) -> (f32, Cell) {
@@ -196,6 +197,30 @@ fn cracks(p: Vec2, n: (i32, i32), w: f32, keep: f32, s: u32) -> (f32, Cell) {
     let v = st(0.2, 0.8, fb(p, sq(m), 1, s + 50));
     let on = st(1.0 - keep - 0.12, 1.0 - keep + 0.12, fb(p, sq(m / 2 + 1), 1, s + 51));
     (st(w * (0.75 + 0.8 * v), 0.0, c.edge) * on * (0.35 + 0.65 * v), c)
+}
+/// Craquelure as it really grows: old cracks first, then each piece splits across, then each half again, the young
+/// ones finer and stopping dead against the old. Returns the crack and the piece it bounds.
+fn craze(p: Vec2, n: (i32, i32), w: f32, keep: f32, s: u32) -> (f32, Cell) {
+    let mut c = cells(p, n, 1.0, s);
+    let m = n.0.max(n.1);
+    let v = st(0.25, 0.75, fb(p, sq(m), 2, s + 50));
+    let on = fb(p, sq(m / 3 + 1), 2, s + 51);
+    let on = |late: f32| st(1.0 - keep - 0.10, 1.0 - keep + 0.10, on - late);
+    let line = |d: f32, w: f32| st(w * (0.7 + 0.9 * v), 0.0, d) * (0.35 + 0.65 * v);
+    let mut g = line(c.edge, w) * on(0.0);
+    let u = Vec2::from_angle(rnd(c.id, 31) * TAU);
+    let mut split = |c: &mut Cell, across: Vec2, off: f32, odds: f32, w: f32, k: f32, late: f32| {
+        if rnd(c.id, 32) < odds {
+            let d = c.o.dot(across) + (rnd(c.id, 33) - 0.5) * off;
+            g = g.max(k * line(d.abs(), w) * on(late));
+            c.edge = c.edge.min(d.abs());
+            c.id = hash(c.id ^ (0x51 + (d > 0.0) as u32));
+        }
+    };
+    split(&mut c, u, 0.4, 0.85, 0.8 * w, 0.80, 0.03);
+    let lean = Vec2::from_angle((rnd(c.id, 34) - 0.5) * 0.9);
+    split(&mut c, u.perp().rotate(lean), 0.7, 0.65, 0.65 * w, 0.60, 0.07);
+    (g, c)
 }
 
 // ---- marks: things drawn stroke by stroke before shading
@@ -422,8 +447,12 @@ fn marks(t: T, n: usize) -> Marks {
                 m.spot(2, c, r.range(0.004, 0.011), 0.001, r.range(0.4, 1.0));
             }
         }
-        // 0 scratches, 1 dark dents and ink, 2 ring stains
+        // 0 scratches, 1 dark dents and ink, 2 ring stains, 3 open pores
         T::Wood => {
+            for _ in 0..52000 {
+                let (c, l, k) = (at(r), 0.0012 + 0.0075 * r.f().powi(2), r.range(0.2, 1.0));
+                m.line(3, c, c + vec2(r.gauss() * 0.03 * l, l), 0.0004, 0.0, k);
+            }
             m.scratches(0, r, 170, (0.008, 0.20), (0.0002, 0.0009), 0.9, 0.015, 0.2);
             for _ in 0..90 {
                 let (c, a, l) = (at(r), r.range(0.0, TAU), r.f().powi(3) * 0.010);
@@ -556,7 +585,9 @@ fn ground(m: &mut Marks, r: &mut Rng) {
             let half = w * (1.0 - q.x * q.x).max(0.0).powf(0.8) * lobes * (1.0 - 0.35 * q.x);
             if q.y.abs() < half && q.x < torn {
                 let rib = st(0.05, 0.0, q.y.abs()).max(0.6 * st(0.8, 1.0, ((q.x + q.y.abs() * 0.8) * 22.0).sin()));
-                put(t, base + curl * q.y / w + 0.10 * q.x + 0.03 * rib, hue, 170, 0.55 - 0.3 * rib + 0.4 * (q.y.abs() / half.max(0.01)).powi(3) * hue);
+                // limp: the rim droops back to the ground
+                let droop = 0.16 * (q.y.abs() / half.max(0.01)).powi(4);
+                put(t, base + curl * q.y / w + 0.10 * q.x + 0.03 * rib - droop, hue, 170, 0.55 - 0.3 * rib + 0.4 * (q.y.abs() / half.max(0.01)).powi(3) * hue);
             }
         });
     }
@@ -797,7 +828,7 @@ fn slow(t: T, p: Vec2) -> Slow {
         }
         T::Mosaic => {
             let w = warp(p, 12, 2, 171);
-            put(&[w.x, w.y, fb(p, sq(4), 5, 173), fb(p, sq(6), 3, 176), fb(p, sq(9), 4, 177), fb(p, sq(28), 3, 178)]);
+            put(&[w.x, w.y, fb(p, sq(4), 5, 173), fb(p, sq(13), 2, 176), fb(p, sq(9), 4, 177), fb(p, sq(28), 3, 178)]);
         }
         T::Wood => {
             let w = warp(p, 4, 2, 191);
@@ -888,7 +919,7 @@ fn paint(p: Vec2, k: [f32; 4], [wx, wy, blot, dull, turn, und, yellow, touch, ar
     } - 0.5;
     let drag = 0.35 + 1.2 * st(0.35, 0.65, dull);
     let fine = vn(p, sq(700), 8) - 0.5;
-    let mut h = 0.50 + 0.26 * und + 0.040 * drag * brush + 0.012 * fine + 0.16 * k[2];
+    let mut h = 0.50 + 0.19 * und + 0.046 * drag * brush + 0.012 * fine + 0.16 * k[2];
     let mut c = vec3(0.86, 0.855, 0.84) * (1.0 + 0.18 * blot + 0.05 * drag * brush + 0.05 * fine);
     let mut r = 0.25 + 0.10 * brush + 0.42 * st(0.40, 0.66, dull);
     // yellowed, greasy areas; an old touch-up in flatter paint
@@ -897,22 +928,19 @@ fn paint(p: Vec2, k: [f32; 4], [wx, wy, blot, dull, turn, und, yellow, touch, ar
     c *= Vec3::ONE.lerp(vec3(1.05, 1.03, 0.99), patch);
     r += 0.16 * patch;
     h += 0.02 * patch;
-    // alligatoring: three generations of cracks, the younger only where the patch is worst
+    // alligatoring: big old scales, broken up small only where the patch is worst
     let a = st(0.535, 0.68, area);
     let mut crack = 0.0f32;
     if a > 0.0 {
         let q = p + w * 0.03 + warp(p, 60, 2, 21) * 0.008;
-        let (g1, c1) = cracks(q, (38, 52), 0.034, 0.78, 22);
-        crack = g1 * st(0.0, 0.5, a);
+        let (g1, c1) = craze(q, (24, 31), 0.020, 0.56, 22);
+        crack = g1 * st(0.0, 0.4, a);
         // scales cup: their edges lift
-        h += 0.055 * a * st(0.34, 0.02, c1.edge) * rnd(c1.id, 1);
-        if a > 0.2 {
-            let (g2, c2) = cracks(q, (98, 76), 0.050, 0.66, 23);
-            crack = crack.max(0.7 * g2 * st(0.2, 0.7, a));
-            h += 0.030 * a * st(0.35, 0.0, c2.edge) * rnd(c2.id, 1);
-            if a > 0.5 {
-                crack = crack.max(0.45 * cracks(q, (200, 230), 0.11, 0.5, 24).0 * st(0.5, 0.95, a));
-            }
+        h += 0.055 * a * st(0.16, 0.01, c1.edge) * rnd(c1.id, 1);
+        if a > 0.35 {
+            let (g2, c2) = craze(q, (82, 66), 0.042, 0.50, 23);
+            crack = crack.max(0.65 * g2 * st(0.35, 0.8, a));
+            h += 0.030 * a * st(0.15, 0.0, c2.edge) * rnd(c2.id, 1);
         }
     }
     // blisters, some burst
@@ -957,7 +985,7 @@ fn plaster(p: Vec2, k: [f32; 4], [wx, wy, big, mid, lost, d, ring, ..]: Slow) ->
     // fallen skin breaks along straight little facets; a ghost of loose skin round each hole
     let mut lost = lost + 0.05 * mid;
     if (lost - 0.628).abs() < 0.03 {
-        lost += 0.035 * (rnd(cells(p + w * 0.01, sq(150), 1.0, 44).id, 1) - 0.5) + 0.02 * grain;
+        lost += 0.020 * (rnd(cells(p + w * 0.03, sq(190), 1.0, 44).id, 1) - 0.5) + 0.03 * grain;
     }
     let gone = st(0.622, 0.634, lost);
     if gone > 0.0 {
@@ -1048,24 +1076,24 @@ fn wall_tile(p: Vec2, k: [f32; 4], [wx, wy, blot, deep, scum, jag, und, soil, go
     }
     // crazing: hairlines under the glaze, stained where water got in
     let deep = deep * st(0.35, 0.9, rnd(id, 5));
-    let mut craze = 0.0;
+    let mut net = 0.0;
     if deep > 0.0 {
         let u = p + vec2(wx, wy) * 0.006;
-        craze = deep * cracks(u, (150, 150), 0.10, 0.75, 78 + (id & 3)).0.max(0.7 * cracks(u, (56, 56), 0.036, 0.85, 90 + (id & 3)).0);
+        net = deep * craze(u, (58, 58), 0.050, 0.60, 78 + (id & 3)).0;
     }
     // a few split right across
     let split = if rnd(id, 6) < 0.09 { st(0.7, 0.2, (l.dot(Vec2::from_angle(rnd(id, 7) * PI)) + 12.0 * g(8) + 26.0 * jag).abs()) } else { 0.0 };
-    c *= Vec3::ONE.lerp(vec3(0.55, 0.45, 0.33), 0.8 * craze);
+    c *= Vec3::ONE.lerp(vec3(0.55, 0.45, 0.33), 0.8 * net);
     c *= 1.0 - 0.8 * split;
     // scum: thin film on the lower half of each tile, runs down the wall
     let scum = st(0.42, 0.72, scum + 0.12 * blot + 0.0009 * l.y);
     let run = if k[0] > 0.0 { k[0] * st(0.25, 0.6, fb(p, (130, 14), 2, 81)) } else { 0.0 };
     c *= Vec3::ONE.lerp(vec3(0.72, 0.65, 0.52), 0.45 * scum);
     c *= Vec3::ONE.lerp(vec3(0.45, 0.33, 0.20), 0.65 * run);
-    let mut r = 0.09 + 0.05 * rnd(id, 9) + 0.42 * scum * (1.0 + 0.8 * fine) + 0.35 * run + 0.25 * craze + 0.2 * k[1] + 0.10 * st(-5.0, 0.0, dist);
+    let mut r = 0.09 + 0.05 * rnd(id, 9) + 0.42 * scum * (1.0 + 0.8 * fine) + 0.35 * run + 0.25 * net + 0.2 * k[1] + 0.10 * st(-5.0, 0.0, dist);
     // cushion edge, dished face, set by hand
     let dish = l.dot(l) / 4900.0;
-    let mut h = 0.70 + l.dot(vec2(g(10), g(11))) * 0.0038 + 0.05 * g(12) - 0.030 * dish * g(13) + 0.05 * und - 0.20 * st(-3.2, 0.4, dist).powi(2) - 0.05 * split - 0.012 * craze;
+    let mut h = 0.70 + l.dot(vec2(g(10), g(11))) * 0.0038 + 0.05 * g(12) - 0.030 * dish * g(13) + 0.05 * und - 0.20 * st(-3.2, 0.4, dist).powi(2) - 0.05 * split - 0.012 * net;
     c = c.lerp(vec3(0.56, 0.49, 0.39) * (0.6 + 0.8 * rough), chip);
     r = lerp(r, 0.9, chip);
     h -= chip * (0.05 + 0.16 * k[2]) * (0.7 + 0.6 * rough);
@@ -1143,7 +1171,7 @@ fn checker(p: Vec2, k: [f32; 4], [wx, wy, big, mid, film, weak, und, ..]: Slow) 
     let dist = e.x.max(e.y) + 0.8 * mid;
     // brittle edges break off in straight-sided crumbs, corners go first
     let corner = (150.0 - l.abs()).element_sum();
-    let mut weak = weak + 0.17 * st(-14.0, 0.0, dist) + 0.09 * st(50.0, 0.0, corner);
+    let mut weak = weak - 0.05 + 0.21 * st(-15.0, 0.0, dist) + 0.09 * st(50.0, 0.0, corner);
     if (weak - 0.80).abs() < 0.06 {
         weak += 0.08 * (rnd(cells(p, sq(130), 1.0, 135).id, 1) - 0.5);
     }
@@ -1154,14 +1182,14 @@ fn checker(p: Vec2, k: [f32; 4], [wx, wy, big, mid, film, weak, und, ..]: Slow) 
     let crack = st(0.9, 0.2, snap.abs());
     let off = if rnd(id, 17) < 0.4 { st(0.3, -0.3, snap) } else { 0.0 };
     let there = st(0.4, -0.3, dist) * (1.0 - bite.max(crack).max(off));
-    // marbling runs one way in black tiles, the other in cream
+    // marbling: drawn-out flakes, one way in black tiles, the other in cream
     let v = p + vec2(wx, wy) * 0.07 + vec2(rnd(id, 8), rnd(id, 9));
-    let vein = if black { fb(v, (26, 5), 4, 137) } else { fb(v, (5, 26), 4, 138) };
+    let (vein, fleck) = if black { (fb(v, (44, 11), 4, 137), fb(v, (120, 30), 2, 144)) } else { (fb(v, (11, 44), 4, 138), fb(v, (30, 120), 2, 145)) };
     let worn = st(0.38, 0.66, big + 0.3 * mid);
     let mut c = if black {
-        vec3(0.036, 0.035, 0.034).lerp(vec3(0.12, 0.115, 0.105), st(0.54, 0.80, vein)) * (1.0 + 0.3 * g(10))
+        vec3(0.036, 0.035, 0.034).lerp(vec3(0.115, 0.108, 0.098), 0.75 * st(0.54, 0.68, vein) + 0.5 * st(0.68, 0.78, fleck)) * (1.0 + 0.3 * g(10))
     } else {
-        vec3(0.52, 0.455, 0.335).lerp(vec3(0.31, 0.235, 0.155), 0.8 * st(0.50, 0.78, vein)) * (1.0 + 0.16 * g(10))
+        vec3(0.52, 0.455, 0.335).lerp(vec3(0.33, 0.255, 0.17), 0.65 * st(0.53, 0.68, vein) + 0.45 * st(0.67, 0.77, fleck)) * (1.0 + 0.16 * g(10))
     };
     c = c.lerp(if black { vec3(0.090, 0.085, 0.076) } else { vec3(0.40, 0.35, 0.265) }, 0.6 * worn);
     c *= 1.0 + 0.30 * fine + 0.45 * mid;
@@ -1196,13 +1224,15 @@ fn lino(p: Vec2, k: [f32; 4], [wx, wy, big, mid, brittle, d, ring, und, ..]: Slo
     let mut px = Px { c, r: 0.19 + 0.34 * worn + 0.20 * mid + 0.05 * fine, h: 0.55 + 0.42 * und + 0.09 * mid + 0.014 * fine };
     tread(&mut px, p, k, worn, 0.86);
     // brittle: fine cracks where the boards move; the seam frayed down to the hessian
-    let a = st(0.55, 0.68, brittle);
-    let mut gap = if a > 0.0 { a * cracks(p + w * 0.06 + warp(p, 60, 2, 165) * 0.008, (64, 90), 0.045, 0.66, 159).0 } else { 0.0 };
+    let a = st(0.565, 0.70, brittle);
+    let mut gap = if a > 0.0 { a * craze(p + w * 0.06 + warp(p, 60, 2, 165) * 0.006, (34, 21), 0.018, 0.54, 159).0 } else { 0.0 };
     let x = p.x.min(1.0 - p.x) * 2000.0; // mm from the seam
     if x < 40.0 {
         let x = x + 1.6 * (vn(p, (4, 40), 160) - 0.5);
         gap = gap.max(st(1.4, 0.5, x));
-        let bare = st(0.690, 0.705, fb(p, sq(44), 4, 163) + 0.17 * st(22.0, 0.0, x));
+        // torn along the edge in straight little rips, never far in
+        let tear = fb(p, (30, 34), 4, 163) + 0.24 * st(26.0, 0.0, x) + 0.05 * (rnd(cells(p, sq(230), 1.0, 166).id, 1) - 0.5);
+        let bare = st(0.735, 0.745, tear);
         let knit = 0.5 + 0.5 * ((p.x * TAU * 640.0).sin() * (p.y * TAU * 640.0).sin());
         px.c = px.c.lerp(vec3(0.27, 0.20, 0.125) * (0.55 + 0.6 * knit), bare);
         px.r = lerp(px.r, 0.93, bare);
@@ -1242,7 +1272,7 @@ fn mosaic(p: Vec2, [wx, wy, big, loose, soak, dirt, ..]: Slow) -> Px {
     let a = l.abs();
     let dist = a.x.max(a.x * 0.5 + a.y * 0.866) - 11.35 + 1.6 * st(0.12, 0.30, mid) + 0.5 * fine;
     // lost in clusters, a few singles
-    let missing = rnd(id, 4) < 0.010 + 0.9 * st(0.735, 0.78, loose);
+    let missing = rnd(id, 4) < 0.012 + 0.9 * st(0.79, 0.83, loose);
     let cut = if rnd(id, 5) < 0.05 { st(0.7, 0.2, (l.dot(Vec2::from_angle(rnd(id, 6) * TAU)) + 3.0 * g(7) + 4.0 * mid).abs()) } else { 0.0 };
     let body = if missing { 0.0 } else { st(0.5, -0.4, dist) * (1.0 - cut) };
     let worn = st(0.42, 0.62, big);
@@ -1272,9 +1302,9 @@ fn wood(p: Vec2, k: [f32; 4], [wx, wy, big, mid, field, worn, bead, wet, und, ..
     let late = st(0.25, 0.95, ring) * st(1.0, 0.96, ring) * (0.35 + 0.65 * rnd(year, 1));
     let q = p + vec2(wx, wy) * 0.004;
     let fibre = fb(q, (480, 11), 2, 197) - 0.5;
-    let hair = vn(q, (1024, 26), 198) - 0.5;
+    let hair = fb(q, (900, 34), 1, 198) - 0.5;
     // open pores, thickest in the early wood
-    let pore = st(0.66, 0.90, vn(q, (1024, 110), 199)) * (1.0 - 0.8 * late);
+    let pore = k[3] * (1.0 - 0.75 * late);
     let mut c = vec3(0.80, 0.78, 0.74).lerp(vec3(0.50, 0.45, 0.385), 0.8 * late);
     c *= 1.0 + 0.38 * big + 0.26 * mid + 0.40 * fibre + 0.16 * hair;
     c *= 1.0 - 0.24 * pore;
@@ -1374,7 +1404,7 @@ fn enamel(p: Vec2, k: [f32; 4], [wx, wy, big, mid, area, und, ..]: Slow) -> Px {
     let run = if k[0] > 0.0 { k[0] * st(0.22, 0.6, fb(p, (120, 10), 2, 257)) } else { 0.0 };
     c *= Vec3::ONE.lerp(vec3(0.46, 0.33, 0.19), 0.60 * run);
     let a = st(0.55, 0.70, area);
-    let net = if a > 0.0 { a * cracks(p + vec2(wx, wy) * 0.04, (76, 62), 0.040, 0.74, 259).0 } else { 0.0 };
+    let net = if a > 0.0 { a * craze(p + vec2(wx, wy) * 0.05, (27, 22), 0.019, 0.55, 259).0 } else { 0.0 };
     let line = net.max(k[1]);
     c *= Vec3::ONE.lerp(vec3(0.36, 0.27, 0.19), 0.65 * line);
     // rust bleeding round each chip
@@ -1607,10 +1637,14 @@ impl TexSet {
         if let Some(s) = Self::from_files(t) {
             return s;
         }
+        // litter has hard little outlines: draw it at twice the size and keep the averaged half
+        let over = (t == T::Dirt) as usize;
+        let n = n << over;
         let prep = prepare(t, n);
         let mut px = Self::shade(n, |p| texel(t, &prep, p));
         drop(prep);
         let (rad, k) = cavity(t);
+        let rad = rad << over;
         if rad > 0 {
             settle(&mut px, n, rad, k);
         }
@@ -1619,7 +1653,10 @@ impl TexSet {
             let m = p.c.max_element().max(1e-4);
             p.c *= m.clamp(0.03, 0.9) / m;
         }
-        Self::from_px(n, relief, &px)
+        let mut set = Self::from_px(n, relief, &px);
+        set.mips.drain(..over);
+        set.size >>= over;
+        set
     }
     fn from_files(t: T) -> Option<TexSet> {
         let dir = asset_dir().join("tex");
