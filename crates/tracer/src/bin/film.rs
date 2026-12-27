@@ -133,14 +133,13 @@ impl Stage {
         let next = (n + 1 < total()).then(|| same(n + 1)).flatten().or_else(|| n.checked_sub(1).and_then(same).map(|p| p.lerp(&s.frame.cam, 2.0)));
         let seed = n.wrapping_mul(0x9e37).wrapping_add(11);
         let Some((_, tr, tv)) = &mut self.set else { unreachable!("a set was just loaded") };
-        tr.pose(&s.frame);
         if *tv {
-            let snow = s.frame.levels.iter().find(|l| l.0 == "static").map(|l| l.1);
             let (mut px, mut w, mut h) = (vec![], 0, 0);
-            if let Some(cam) = &s.monitor {
+            if let Some(m) = &s.monitor {
+                // the closed-circuit camera sees its own version of the room
                 let o = Opts { w: 176, h: 132, spp: self.opts.spp.max(4), fog: 3, seed, ..self.opts };
-                let f = Frame { cam: *cam, ..s.frame.clone() };
-                let mut b = render(tr, &f, None, &o);
+                tr.pose(m);
+                let mut b = render(tr, m, None, &o);
                 if self.dn.is_none() {
                     self.dn = Denoiser::new();
                 }
@@ -149,9 +148,10 @@ impl Stage {
                 }
                 (px, w, h) = (post::composite(&b), o.w, o.h);
             }
-            let snow = snow.unwrap_or(if px.is_empty() { 1.0 } else { 0.08 }).max(s.look.glitch * 0.8);
+            let snow = if px.is_empty() { 1.0 } else { s.snow }.max(s.look.glitch * 0.8);
             tr.screen = Some(post::crt(&px, w, h, n as f32 / FPS, snow));
         }
+        tr.pose(&s.frame);
         let b = render(tr, &s.frame, next.as_ref(), &Opts { seed, ..self.opts });
         Take { index: n, env: tr.set.env, shot: s, next, ev, buf: Some(b) }
     }

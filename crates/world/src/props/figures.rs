@@ -1441,9 +1441,10 @@ pub fn tall_figure(variant: u32) -> Mesh {
     if variant % 3 == 2 {
         // stoop: neck and shoulders come forward over the feet
         let lean = |v: Vec3| v + vec3(0.0, -0.05, 0.17) * smoothstep(1.2, 2.0, v.y);
-        for v in [&mut p.chest, &mut p.neck, &mut p.head, &mut p.shoulder[0], &mut p.shoulder[1]] {
+        for v in [&mut p.chest, &mut p.neck, &mut p.head] {
             *v = lean(*v);
         }
+        p.shoulder = p.shoulder.map(lean);
         p.head += vec3(0.0, -0.03, 0.05);
     }
     let seed = 1200 + 10 * variant;
@@ -1454,7 +1455,7 @@ pub fn tall_figure(variant: u32) -> Mesh {
         let reach = variant % 3 == 1 && k == 0;
         let up = if reach { Vec3::Y } else { vec3(if k == 0 { -1.0 } else { 1.0 }, 0.0, 0.25) };
         let d = if reach { (d + Vec3::Y * 0.12).normalize() } else { (d + Vec3::NEG_Y * 0.7).normalize() };
-        let thumb = if k == 0 { -1.0 } else { 1.0 } * if reach { 1.0 } else { 1.0 };
+        let thumb = if k == 0 { -1.0 } else { 1.0 };
         m.add(&hand(p.hand[k] + d * 0.02, d, up, if reach { 0.32 } else { 0.42 }, 1.28, thumb), Affine3A::IDENTITY);
     }
     m.add(&hood(&p, seed + 5), Affine3A::IDENTITY);
