@@ -406,18 +406,22 @@ fn clean_take(t: f32, s: &mut Shot) {
     let roll = 0.018 * wobble(t * 1.3, 50);
     let pos = vec3(0.05 * wobble(t * 0.8, 51), 1.02 + 0.006 * wobble(t * 11.0, 52), z);
     // flat on the back, feet first: up the picture is the way we came from
-    let gaze = curve1(&[(167.2, 0.25), (169.6, 0.62), (171.2, 0.30), (173.2, 0.42), (175.0, 0.30)], t);
+    let gaze = curve1(&[(167.2, 0.25), (169.6, 0.58), (171.0, 0.34), (172.0, -0.30), (173.4, -0.37), (175.0, -0.28)], t);
     let f = vec3(0.10 * wobble(t * 0.5, 53), 1.0, -gaze).normalize();
     let up = vec3(roll, gaze, 1.0);
     let up = (up - f * f.dot(up)).normalize();
     let r = f.cross(-up).normalize();
     let u = r.cross(f);
-    s.frame.cam = Camera { pos, rot: Quat::from_mat3(&Mat3::from_cols(r, u, -f)), fov: 66f32.to_radians(), focus: 1.8, aperture: 0.012 };
+    s.frame.cam = Camera { pos, rot: Quat::from_mat3(&Mat3::from_cols(r, u, -f)), fov: 66f32.to_radians(), focus: 1.8 - 0.75 * smoothstep(171.2, 172.0, t), aperture: 0.010 };
     let blink = |c: f32| (-((t - c) / 0.075).powi(2)).exp();
-    s.look.fade = (1.0 - 0.96 * blink(169.0)) * (1.0 - 0.9 * blink(171.3)) * (1.0 - smoothstep(174.5, 175.0, t));
+    s.look.fade = (1.0 - 0.96 * blink(169.0)) * (1.0 - 0.9 * blink(171.3)) * (1.0 - smoothstep(174.2, 174.95, t));
     s.look.white = 1.0 - smoothstep(167.2, 168.6, t);
-    let k = smoothstep(173.1, 174.3, t);
-    s.frame.shows.push(("lens_sheet".into(), if t > 173.0 { vis::ALL } else { vis::HIDDEN }));
+    // whoever is pushing bends over us
+    let stoop = smoothstep(171.6, 173.6, t);
+    let sway = 0.02 * wobble(t * 1.1, 54);
+    s.frame.moves.push(("porter".into(), Affine3A::from_scale_rotation_translation(Vec3::splat(0.93), Quat::from_rotation_y(PI + sway) * Quat::from_rotation_x(0.06 + 0.25 * stoop), vec3(0.02 + sway, 0.0, z + 0.95))));
+    let k = smoothstep(173.3, 174.5, t);
+    s.frame.shows.push(("lens_sheet".into(), if t > 173.2 { vis::ALL } else { vis::HIDDEN }));
     s.frame.moves.push(("lens_sheet".into(), at_z(pos, 2.75 * (1.0 - k))));
 }
 fn at_z(p: Vec3, dz: f32) -> Affine3A {
@@ -475,7 +479,9 @@ pub fn cues() -> Vec<Cue> {
     l(135.0, Breath, 11.0, 0.6, 0.0);
     l(147.0, Breath, 7.6, 0.9, 0.0);
     l(155.6, BreathRun, 11.2, 1.0, 0.0);
-    l(168.0, Breath, 5.5, 0.6, 0.0);
+    l(168.0, Breath, 6.3, 0.7, 0.0);
+    l(171.4, Whispers, 3.4, 0.6, 0.0);
+    l(171.9, HeartBeat, 2.8, 0.8, 0.0);
     l(55.4, HeartBeat, 6.2, 0.8, 0.0);
     l(103.0, HeartBeat, 5.2, 0.7, 0.0);
     l(143.5, HeartBeat, 11.0, 0.9, 0.0);
@@ -489,7 +495,7 @@ pub fn cues() -> Vec<Cue> {
         (82.0, BedCreak, 0.9, -0.2), (84.0, BedCreak, 0.8, 0.4), (88.0, SubDrop, 1.0, 0.0), (88.05, StringScrape, 0.8, 0.0), (93.4, MetalGroan, 0.6, -0.4), (97.0, WaterRipple, 1.0, 0.0), (99.6, WaterDrop, 0.9, 0.0), (107.5, WaterRipple, 1.2, 0.0),
         (107.95, Stinger, 0.7, 0.0), (108.2, Gasp, 0.8, 0.0), (110.9, WaterRipple, 1.2, 0.0), (111.2, TorchFlicker, 1.0, 0.2), (111.65, Silence, 1.0, 0.0), (112.5, TorchClick, 1.0, 0.2), (112.6, TorchFlicker, 0.8, 0.2), (117.0, MetalGroan, 1.0, 0.0),
         (121.0, MetalGroan, 1.0, 0.5), (122.6, PaperFlutter, 0.7, -0.4), (126.0, SubDrop, 1.0, 0.0), (126.2, StringScrape, 0.8, 0.0), (133.9, Silence, 1.0, 0.0), (134.0, TvOn, 0.8, 0.0), (142.8, SubDrop, 0.9, 0.0), (146.1, Stinger, 0.7, 0.0), (146.2, Gasp, 0.8, 0.0),
-        (149.3, Stinger, 1.0, 0.0), (151.6, TvOff, 1.0, 0.0), (152.9, SheetRustle, 1.2, 0.0), (153.15, Stinger, 1.2, 0.0), (154.6, Silence, 1.0, 0.0), (160.3, StringScrape, 1.0, 0.0), (166.5, DoorSlam, 0.9, 0.0), (173.0, SheetPull, 1.0, 0.0), (175.9, SubDrop, 0.8, 0.0), (178.9, WheelSqueak, 0.35, 0.4),
+        (149.3, Stinger, 1.0, 0.0), (151.6, TvOff, 1.0, 0.0), (152.9, SheetRustle, 1.2, 0.0), (153.15, Stinger, 1.2, 0.0), (154.6, Silence, 1.0, 0.0), (160.3, StringScrape, 1.0, 0.0), (166.5, DoorSlam, 0.9, 0.0), (171.9, StringScrape, 0.6, 0.0), (172.1, SubDrop, 0.7, 0.0), (173.2, SheetPull, 1.0, 0.0), (175.9, SubDrop, 0.8, 0.0), (178.9, WheelSqueak, 0.35, 0.4),
     ] {
         l(t, x, 0.0, g, p);
     }

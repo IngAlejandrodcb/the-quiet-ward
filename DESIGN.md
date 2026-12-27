@@ -81,4 +81,4 @@ Objects the film moves are `actor`s with the exact names below. Lamp glass is it
   z = -9.6, -8.0, -6.4, -4.8, three either side of a 1.5 m aisle at x = 0. Boarded windows, piano, card table, wallpaper peeling in sheets.
   `figure` (tall_figure) and `explorer`, hidden by default. Mark "monitor" at (0.9, 2.5, -0.3) looking down the room to -Z.
 * **clean** - 1962: x -1.5..1.5, z 0..-44, h 2.8, spotless. Fluorescent fittings on the ceiling every 2.6 m (light `tubes`, one rect per fitting is
-  too many: use one long rect plus emissive tubes), swing doors, clocks, ward signs seen from below. `lens_sheet` hidden by default. Empty of people.
+  too many: use one long rect plus emissive tubes), swing doors, clocks, ward signs seen from below. `lens_sheet` hidden by default. Empty but for `porter` (tall_figure, stooped), who pushes the gurney and is seen only at the very end.

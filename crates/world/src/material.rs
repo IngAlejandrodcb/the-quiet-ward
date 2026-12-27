@@ -172,5 +172,5 @@ materials! {
     CleanGreen = Material { tint: vec3(0.42, 0.60, 0.50), rough_mul: 0.45, grime: 0.0, ..BASE };
     CleanWood = Material { tint: vec3(0.84, 0.84, 0.80), rough_mul: 0.4, grime: 0.0, ..BASE };
     CleanFloor = Material { tex: T::Lino, uv: 0.5, tint: vec3(0.55, 0.60, 0.54), rough_mul: 0.45, bump: 0.3, grime: 0.05, ..BASE };
-    CleanSheet = Material { tex: T::Cloth, uv: 2.0, tint: vec3(0.86, 0.86, 0.84), kind: Kind::Cloth, grime: 0.0, ..BASE };
+    CleanSheet = Material { tex: T::Cloth, uv: 2.0, tint: vec3(0.60, 0.60, 0.57), kind: Kind::Cloth, grime: 0.0, ..BASE };
 }

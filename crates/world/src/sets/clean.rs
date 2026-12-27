@@ -79,6 +79,8 @@ pub fn build() -> Set {
     s.light("tubes", LightKind::Rect { u: vec3(1.2, 0.0, 0.0), v: vec3(0.0, 0.0, 21.5) }, vec3(0.0, 0.25, -22.0), Vec3::Y, vec3(0.26, 0.29, 0.26), 1.0);
     let id = s.mesh(cache::mesh("lens sheet", || figures::sheet_over_lens(0.6)));
     s.actor("lens_sheet", id, Affine3A::IDENTITY).vis = vis::HIDDEN;
+    let id = s.mesh(cache::mesh("tall 2", || figures::tall_figure(2)));
+    s.actor("porter", id, at(0.0, 0.0, -1.0));
     s.mark("spawn", vec3(0.0, 0.0, -1.0), 0.0);
     s.mark("exit", vec3(0.0, 0.0, -43.0), 0.0);
     s
