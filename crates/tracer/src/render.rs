@@ -348,10 +348,10 @@ impl Ctx<'_> {
             let env = (-((r - front * 0.7) / (0.10 + 0.25 * front)).powi(2)).exp() * (-age * 0.7).exp();
             g += d / r * ((r - front) * 42.0).cos() * env * *k * 0.35;
         }
-        let v = &self.t.tx.vol;
+        let v = &self.t.tx;
         let q = p * 0.35;
-        let a = v.get(q + vec3(t * 0.010, 0.0, t * 0.007)) - v.get(q + vec3(0.012 + t * 0.010, 0.0, t * 0.007));
-        let b = v.get(q + vec3(t * 0.010, 0.0, t * 0.007)) - v.get(q + vec3(t * 0.010, 0.0, 0.012 + t * 0.007));
+        let a = v.noise(q + vec3(t * 0.010, 0.0, t * 0.007)) - v.noise(q + vec3(0.012 + t * 0.010, 0.0, t * 0.007));
+        let b = v.noise(q + vec3(t * 0.010, 0.0, t * 0.007)) - v.noise(q + vec3(t * 0.010, 0.0, 0.012 + t * 0.007));
         g += vec2(a, b) * 0.05;
         (n + vec3(g.x, 0.0, g.y)).normalize()
     }
@@ -513,10 +513,10 @@ impl Ctx<'_> {
         }
         let n = self.o.fog.max(1);
         let mut l = Vec3::ZERO;
-        let vol = &self.t.tx.vol;
+        let tx = &self.t.tx;
         let dens = |p: Vec3| {
             let w = p * 0.06 + vec3(self.f.time * 0.004, -self.f.time * 0.002, self.f.time * 0.003);
-            0.35 + 1.3 * vol.get(w) * vol.get(w * 3.1 + 0.4) * 2.0
+            0.35 + 1.3 * tx.noise(w) * tx.noise(w * 3.1 + 0.4) * 2.0
         };
         let phase = |c: f32| {
             let g = 0.35f32;
