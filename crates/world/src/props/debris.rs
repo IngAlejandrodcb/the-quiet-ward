@@ -6,7 +6,6 @@ use crate::geom::*;
 use crate::material::LAYER;
 use crate::noise::*;
 use crate::*;
-#[allow(unused_imports)]
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::sync::OnceLock;
 
@@ -244,7 +243,7 @@ fn plates(lo: Vec2, hi: Vec2, density: f32, m: M, seed: u32, world: Affine3A, ce
             let band = 0.035 + 0.05 * density.min(2.0);
             // loose along the edge of the paint, a few blisters in sound paint, a few survivors on bare plaster
             let loose = 0.95 * (1.0 - smoothstep(band * 0.5, band * 1.6, (e + 0.02).abs()));
-            let stray = 0.10 * smoothstep(0.55, 0.8, vnoise2(c * 3.1, 0, seed ^ 9)) + if e > 0.0 { 0.04 } else { 0.0 };
+            let stray = 0.07 * smoothstep(0.55, 0.8, vnoise2(c * 3.1, 0, seed ^ 9)) + if e > 0.0 { 0.04 } else { 0.0 };
             let chance = (loose * density.min(1.0) + stray * density).min(0.97);
             let mut r = Rng::new(hash3(x, y, 1, seed));
             if r.f() > chance {
@@ -259,7 +258,9 @@ fn plates(lo: Vec2, hi: Vec2, density: f32, m: M, seed: u32, world: Affine3A, ce
                 let turn = Vec2::from_angle(r.gauss() * 0.45);
                 let down = if ceiling { Vec2::ZERO } else { vec2(0.0, -0.75) };
                 let dir = edge_dir(&poly, (peel.slope(s) + down).normalize_or(Vec2::NEG_Y).rotate(turn));
-                let (hold, roll) = (r.range(0.05, 0.45), 0.2 + 3.4 * r.f().powi(2));
+                // plates away from the edge only lift
+                let free = 1.0 - smoothstep(band, band * 2.5, e.abs());
+                let (hold, roll) = (r.range(0.05, 0.45), 0.2 + lerp(1.1, 3.4, free) * r.f().powi(2));
                 let stop = if ceiling { r.range(1.2, 1.7) } else { 9.0 };
                 Plate { poly: &poly, dir, hold, roll, stop, paint: chip_of(m), under: M::Plaster }.build(&mut o, &mut r);
             }
@@ -346,9 +347,9 @@ pub fn floor_flakes(w: f32, d: f32, density: f32, m: M, seed: u32) -> Mesh {
     let n = (w * d * density * 5200.0) as usize;
     for k in 0..n {
         let (x, z) = (r.range(-w, w) * 0.5, r.range(-d, d) * 0.5);
-        let heap = smoothstep(0.30, 0.72, fbm2(vec2(x * 1.7 + 9.0, z * 1.7), 0, 3, seed ^ 3));
+        let heap = smoothstep(0.30, 0.72, fbm2(vec2(x * 1.9 + 9.0, z * 1.9), 0, 4, seed ^ 3));
         let p = bias(x);
-        if r.f() > p * (0.12 + 0.9 * heap) {
+        if r.f() > p * (0.05 + 0.95 * heap.powf(1.6)) {
             continue;
         }
         let size = if k % 11 == 0 { 0.02 + 0.06 * r.f().powi(2) } else { 0.003 + 0.017 * r.f().powi(3) };
@@ -426,6 +427,23 @@ fn crumbs(r: &mut Rng, n: usize, mat: M) -> Vec<Mesh> {
             m
         })
         .collect()
+}
+/// Slabs of floor tipped up round a hole of radius `lo`, crumbs out to `hi`: something has pushed through.
+pub(crate) fn chunk_ring(o: &mut Mesh, r: &mut Rng, lo: f32, hi: f32) {
+    for i in 0..9 {
+        let (a, size) = ((i as f32 + r.f()) * TAU / 9.0, r.range(0.05, 0.13));
+        let poly = shard(r, size);
+        let s = slab(r, &poly, 0.022, true, M::Concrete, M::Concrete, M::Concrete);
+        let q = Quat::from_rotation_y(-a) * Quat::from_rotation_z(r.range(0.12, 0.75));
+        let d = lo + size * 0.42 + r.range(0.0, 0.03);
+        o.add(&rest(s.transformed(Affine3A::from_quat(q))), at(a.cos() * d, -0.004, a.sin() * d));
+    }
+    let bits = crumbs(r, 5, M::Concrete);
+    for _ in 0..90 {
+        let (a, s) = (r.f() * TAU, 0.002 + 0.013 * r.f().powi(3));
+        let d = lerp(lo, hi, r.f().powf(0.7)) * r.range(0.8, 1.6);
+        o.add(&bits[r.below(5)], xf(vec3(a.cos() * d, s * 0.5, a.sin() * d), Quat::from_rotation_y(a * 7.0), s));
+    }
 }
 /// Low irregular mound of dirt, polar grid.
 fn mound(m: &mut Mesh, radius: f32, high: f32, seed: u32, mat: M) {
@@ -521,16 +539,16 @@ pub fn dust_drift(len: f32, seed: u32) -> Mesh {
     let deep = |x: f32| {
         let k = fbm2(vec2(x * 1.9 + 4.0, 0.5), 0, 3, seed);
         let ends = smoothstep(0.0, 0.25, len * 0.5 - x.abs());
-        (0.05 + 0.24 * smoothstep(0.35, 0.8, k)) * lerp(0.3, 1.0, ends)
+        (0.06 + 0.22 * smoothstep(0.35, 0.75, k)) * lerp(0.3, 1.0, ends)
     };
     let high = |x: f32, z: f32| {
         let d = deep(x);
         let t = (z / d).clamp(0.0, 1.0);
         let n = fbm2(vec2(x, z) * 30.0 + 40.0, 0, 3, seed ^ 2);
-        d * 0.24 * (1.0 - t).powf(1.7) + 0.007 * (n - 0.4) * (1.0 - t).sqrt() * (t * 9.0 + 0.3).min(1.0)
+        d * 0.30 * (1.0 - t).powf(1.6) + 0.007 * (n - 0.4) * (1.0 - t).sqrt() * (t * 9.0 + 0.3).min(1.0)
     };
     let nx = (len * 40.0).ceil().max(4.0) as usize;
-    sheet(&mut o, nx, 7, 0.0, M::Concrete, None, |u, v| {
+    sheet(&mut o, nx, 7, 0.0, M::Plaster, None, |u, v| {
         let x = (0.5 - u) * len;
         let z = deep(x) * v * v.sqrt() * (0.85 + 0.3 * vnoise2(vec2(x * 40.0, v * 3.0), 0, seed ^ 4));
         (vec3(x, high(x, z) - 0.0012 * v, z), vec2(x, z))
@@ -655,7 +673,7 @@ fn tile(m: &mut Mesh, poly: &[Vec2], mid: Vec2, half: f32) {
 }
 
 /// Hole torn in a lath and plaster ceiling at y = 0, about `r` in radius, laid over an unbroken ceiling: a black
-/// void, broken laths, sagging lips and hanging strips. Everything is at or below y = 0. For a hole with real depth
+/// void, broken laths, sagging lips and strips hanging down to half a metre. For a hole with real depth
 /// use `ceiling_breach`.
 pub fn ceiling_hole(r: f32, seed: u32) -> Mesh {
     hole(r, seed, false)
@@ -761,7 +779,8 @@ fn hole(rad: f32, seed: u32, deep: bool) -> Mesh {
     // an old rubber-covered lamp flex
     let a = r.f() * TAU;
     let (c, d) = (plan(a, rim(a) * 0.55), r.range(0.25, 0.55) * rad.max(0.5));
-    let sway = |k: f32| vec3(r.0 as f32 * 1e-11 * k, 0.0, 0.03 * k);
+    let swing = r.range(-0.04, 0.04);
+    let sway = |k: f32| vec3(swing * k, 0.0, 0.03 * k);
     let flex = curve(&[vec3(c.x, -0.001 + if deep { 0.1 } else { 0.0 }, c.y), vec3(c.x, -d * 0.4, c.y) + sway(1.0), vec3(c.x, -d * 0.8, c.y) - sway(0.6), vec3(c.x, -d, c.y) + sway(1.4)], 6);
     o.tube(&flex, 0.0035, 6, M::Rubber);
     o
@@ -906,10 +925,10 @@ fn drop_cloth(r: &mut Rng, nx: usize, ny: usize, gap: f32) -> Vec<Vec3> {
     let mut p: Vec<Vec3> = (0..nx * ny)
         .map(|k| {
             let q = vec2((k % nx) as f32 - nx as f32 * 0.5, (k / nx) as f32 - ny as f32 * 0.5) * gap;
-            let warp = vec2(fbm2(q * 6.0 + 9.0, 0, 2, seed), fbm2(q * 6.0 + 40.0, 0, 2, seed ^ 1)) - 0.5;
+            let warp = vec2(fbm2(q * 4.0 + 9.0, 0, 2, seed), fbm2(q * 4.0 + 40.0, 0, 2, seed ^ 1)) - 0.5;
             // looser towards the hem
             let k = lerp(tight, 0.85, smoothstep(0.18, 0.55, (q + warp * 0.3).length()));
-            let y = 0.06 + 0.34 * (1.0 - k) * (2.0 * fbm2(q * 7.0 + 3.0, 0, 2, seed ^ 2) + 0.6 * fbm2(q * 3.0, 0, 1, seed ^ 3));
+            let y = 0.06 + 0.34 * (1.0 - k) * (2.6 * fbm2(q * 4.6 + 3.0, 0, 1, seed ^ 2) + 0.6 * fbm2(q * 9.0, 0, 1, seed ^ 3));
             vec3(q.x * k + warp.x * 0.16, y, q.y * k + warp.y * 0.16)
         })
         .collect();
@@ -917,7 +936,7 @@ fn drop_cloth(r: &mut Rng, nx: usize, ny: usize, gap: f32) -> Vec<Vec3> {
     let mut link: Vec<(usize, usize, f32, f32)> = vec![];
     for j in 0..ny {
         for i in 0..nx {
-            for (di, dj, stiff) in [(1, 0, 1.0), (0, 1, 1.0), (1, 1, 0.4), (2, 0, 0.12), (0, 2, 0.12)] {
+            for (di, dj, stiff) in [(1, 0, 1.0), (0, 1, 1.0), (1, 1, 0.4), (2, 0, 0.45), (0, 2, 0.45), (3, 0, 0.12), (0, 3, 0.12)] {
                 if i + di < nx && j + dj < ny {
                     link.push((id(i, j), id(i + di, j + dj), gap * ((di * di + dj * dj) as f32).sqrt(), stiff * 0.5));
                     if di == 1 && dj == 1 {
@@ -978,7 +997,8 @@ fn drop_cloth(r: &mut Rng, nx: usize, ny: usize, gap: f32) -> Vec<Vec3> {
     }
     p
 }
-/// Heap of torn sheet or ward gown dropped on the floor, 0.5 m across; every other seed adds a dark rag beside it.
+/// Heap of torn sheet or ward gown dropped on the floor, 0.5 m across; odd seeds add a dark rag beside it. Each call
+/// runs a cloth simulation (a few tenths of a second), so build once and reuse the mesh.
 pub fn rags(seed: u32) -> Mesh {
     let (mut o, mut r) = (Mesh::new(), Rng::new(seed));
     for k in 0..1 + seed % 2 {
@@ -1123,8 +1143,7 @@ fn tray(r: &mut Rng, w: f32, d: f32, h: f32, skin: M, lining: M) -> Mesh {
     for (sx, sz) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
         let n = vec3(sx, -1.15, sz);
         let mut c = cut(&cut(&puffed, n, (w + d) * 0.5 - 0.062), Vec3::NEG_Y, -h * 0.85);
-        c = cut(&c, -n, -(w + d) * 0.5 - 1.0);
-        o_outer(&mut c, w, d);
+        outside(&mut c, w, d);
         m.add(&c.painted(CARD), Affine3A::IDENTITY);
         for (x, y, z, nn) in [(0.034, 0.0135, 0.0, vec3(0.0, 0.0, sz)), (0.0, 0.0135, 0.034, vec3(sx, 0.0, 0.0))] {
             let p = vec3(sx * (w * 0.5 - x), y, sz * (d * 0.5 - z));
@@ -1134,7 +1153,7 @@ fn tray(r: &mut Rng, w: f32, d: f32, h: f32, skin: M, lining: M) -> Mesh {
     m
 }
 /// Drop triangles that belong to the inside of a shell `w` x `d`.
-fn o_outer(m: &mut Mesh, w: f32, d: f32) {
+fn outside(m: &mut Mesh, w: f32, d: f32) {
     let keep: Vec<bool> = m.t.iter().map(|t| t.iter().any(|&i| { let v = m.v[i as usize]; v.n.dot(vec3(v.p.x / w, if v.p.y < 0.03 { -0.4 } else { 0.0 }, v.p.z / d)) > 0.0 })).collect();
     let mut k = keep.iter();
     m.t.retain(|_| *k.next().unwrap_or(&true));
@@ -1253,7 +1272,7 @@ pub fn suitcase(variant: u32) -> Mesh {
         }
         2 => {
             // on its edge: handle up
-            m = m.transformed(Affine3A::from_translation(vec3(0.0, d * 0.5 + 0.003, -total * 0.5)) * Affine3A::from_rotation_x(-FRAC_PI_2) * at(0.0, 0.0, 0.0));
+            m = m.transformed(Affine3A::from_translation(vec3(0.0, d * 0.5 + 0.003, -total * 0.5)) * Affine3A::from_rotation_x(-FRAC_PI_2));
             let c = vec3(0.045, d + 0.004, -total * 0.5 + hy);
             let string = curve(&[c + vec3(0.0, 0.028, 0.0), c + vec3(0.012, 0.02, 0.03), c + vec3(0.016, -0.004, total * 0.5 + 0.013), c + vec3(0.018, -0.03, total * 0.5 + 0.016)], 4);
             m.tube(&string, 0.0009, 4, M::Sheet);
@@ -1266,7 +1285,8 @@ pub fn suitcase(variant: u32) -> Mesh {
         _ => {
             for (x, s) in belts.into_iter().zip([1.0, -1.0]) {
                 let path = [vec3(x, 0.0008, -0.10), vec3(x, 0.0008, d * 0.5 + 0.01), vec3(x + 0.03 * s, 0.0008, d * 0.5 + 0.10), vec3(x + 0.10 * s, 0.012, d * 0.5 + 0.17), vec3(x + 0.12 * s, 0.0008, d * 0.5 + 0.27)];
-                strap(&mut m, &curve(&path, 7), Vec3::X, 0.027, 0.003, M::Leather);
+                let path: Vec<Vec3> = curve(&path, 7).into_iter().map(|p| p.max(vec3(-9.0, 0.0006, -9.0))).collect();
+                strap(&mut m, &path, Vec3::X, 0.027, 0.003, M::Leather);
             }
             m.add(&page(&mut r, 0.9, 0.6), at_yaw(0.12, 0.012, 0.04, 0.6));
         }
@@ -1353,7 +1373,7 @@ pub fn books(seed: u32) -> Mesh {
     // one leans on the stack
     let b = book(&mut r, 0.14, 0.205, 0.028, M::Leather);
     let a = (0.55 * y / 0.14).clamp(0.4, 1.15);
-    o.add(&b, at_yaw(-0.12, 0.0, 0.0, 0.12) * Affine3A::from_translation(vec3(0.115 + 0.07 * a.cos(), 0.07 * a.sin() + 0.001, 0.0)) * Affine3A::from_rotation_z(PI - a) * at(0.0, 0.0, 0.0) * Affine3A::from_rotation_x(PI));
+    o.add(&b, at_yaw(-0.12, 0.0, 0.0, 0.12) * Affine3A::from_translation(vec3(0.115 + 0.07 * a.cos(), 0.07 * a.sin() + 0.001, 0.0)) * Affine3A::from_rotation_z(PI - a) * Affine3A::from_rotation_x(PI));
     let b = open_book(&mut r, 0.135, 0.20, M::ClothDark);
     o.add(&b, at_yaw(0.16, 0.0, 0.17, 0.5 + r.gauss() * 0.3));
     o
@@ -1556,8 +1576,38 @@ fn on_ceiling(f: fn() -> Mesh) -> Mesh {
     m.transformed(at(0.0, 2.4, 0.0))
 }
 
+/// Everything at once in the corner of a wrecked corridor, 2.8 m wide: how the pieces are meant to be layered.
+fn corner() -> Mesh {
+    let mut m = Mesh::new();
+    m.quad(vec3(-1.4, 0.001, 2.0), vec3(2.8, 0.0, 0.0), vec3(0.0, 0.0, -4.0), 1.0, M::Lino);
+    m.quad(vec3(-1.4, 2.6, -2.0), vec3(2.8, 0.0, 0.0), vec3(0.0, 0.0, 4.0), 1.0, M::Ceiling);
+    let wall = Affine3A::from_rotation_translation(Quat::from_rotation_y(FRAC_PI_2), vec3(-1.4, 0.0, 0.0));
+    let back = at(0.0, 0.0, -2.0);
+    for (x, w, s) in [(wall, 4.0, 1), (back, 2.8, 5)] {
+        for (y0, y1, p) in [(0.0, 1.3, M::PaintGreen), (1.3, 2.6, M::PaintCream)] {
+            let x = x * at(0.0, y0, 0.0);
+            let mut q = Mesh::new();
+            q.quad(vec3(-w * 0.5, 0.0, 0.0), vec3(w, 0.0, 0.0), vec3(0.0, y1 - y0, 0.0), 1.0, p);
+            q.add(&wall_flakes_on(w, y1 - y0, 0.8, p, s, x), Affine3A::IDENTITY);
+            m.add(&q, x);
+        }
+        m.add(&dust_drift(w, s), x);
+    }
+    m.add(&ceiling_flakes_on(2.8, 4.0, 0.7, M::Ceiling, 3, at(0.0, 2.6, 0.0)), at(0.0, 2.6, 0.0));
+    m.add(&ceiling_hole(0.45, 4), at(0.3, 2.6, -0.5));
+    m.add(&floor_flakes(2.8, 4.0, 0.8, M::PaintGreen, 2), Affine3A::IDENTITY);
+    m.add(&floor_flakes(2.8, 4.0, 0.4, M::PaintCream, 6), Affine3A::IDENTITY);
+    m.add(&plaster_rubble(0.55, 3), at(0.35, 0.0, -0.7));
+    m.add(&papers(1.8, 2.0, 16, 4), at(-0.1, 0.002, 0.7));
+    m.add(&suitcase(2), at_yaw(-1.05, 0.0, -1.2, 0.9));
+    m.add(&child_shoe(), at_yaw(-0.55, 0.002, 0.25, 0.7));
+    m.add(&rags(3), at_yaw(-0.95, 0.0, -0.3, 1.0));
+    m
+}
+
 /// Name -> builder, for the preview tool.
 pub const LIST: &[(&str, fn() -> Mesh)] = &[
+    ("debris_corner", corner),
     ("wall_flakes", || {
         on_wall(|m| {
             m.add(&wall_flakes(2.0, 1.3, 1.0, M::PaintGreen, 1), Affine3A::IDENTITY);
