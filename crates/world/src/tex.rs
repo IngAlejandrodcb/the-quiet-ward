@@ -1600,12 +1600,12 @@ impl TexSet {
     }
     /// Procedural set, or `assets/tex/<Name>_{color,normal,rough,height}.jpg` if present.
     pub fn load(t: T) -> TexSet {
+        Self::from_files(t).unwrap_or_else(|| crate::cache::texture(t.name(), || Self::synthesise(t)))
+    }
+    fn synthesise(t: T) -> TexSet {
         let (n, relief) = spec(t);
         if t == T::Signs {
             return crate::signs::build();
-        }
-        if let Some(s) = Self::from_files(t) {
-            return s;
         }
         let prep = prepare(t, n);
         let mut px = Self::shade(n, |p| texel(t, &prep, p));

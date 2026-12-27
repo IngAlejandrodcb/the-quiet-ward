@@ -1,5 +1,6 @@
 //! The Quiet Ward: everything that exists in the asylum, shared by the film renderer and the game.
 //! Units are metres, Y is up, right-handed. Colours are linear unless stated.
+pub mod cache;
 pub mod geom;
 pub mod material;
 pub mod noise;
